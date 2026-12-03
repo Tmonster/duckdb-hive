@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<!-- HiveServer2 over the metastore of the interop fixture. The settings up to the metastore are those of the image's
+     own hive-site.xml, which this file replaces: Tez in local mode, so that queries run inside the container. -->
+<configuration>
+  <property><name>hive.server2.enable.doAs</name><value>false</value></property>
+  <property><name>hive.tez.exec.inplace.progress</name><value>false</value></property>
+  <property><name>hive.exec.scratchdir</name><value>/opt/hive/scratch_dir</value></property>
+  <property><name>hive.user.install.directory</name><value>/opt/hive/install_dir</value></property>
+  <property><name>tez.runtime.optimize.local.fetch</name><value>true</value></property>
+  <property><name>hive.exec.submit.local.task.via.child</name><value>false</value></property>
+  <property><name>mapreduce.framework.name</name><value>local</value></property>
+  <property><name>tez.local.mode</name><value>true</value></property>
+  <property><name>hive.execution.engine</name><value>tez</value></property>
+
+  <property><name>hive.metastore.uris</name><value>thrift://metastore:9083</value></property>
+  <property><name>hive.metastore.warehouse.dir</name><value>file:///tmp/duckdb-hive-interop-warehouse/managed</value></property>
+  <property><name>hive.metastore.warehouse.external.dir</name><value>file:///tmp/duckdb-hive-interop-warehouse/external</value></property>
+  <!-- tables written with INSERT get one file per partition, without merge jobs -->
+  <property><name>hive.merge.tezfiles</name><value>false</value></property>
+  <property><name>hive.exec.dynamic.partition.mode</name><value>nonstrict</value></property>
+  <property><name>hive.stats.autogather</name><value>false</value></property>
+</configuration>

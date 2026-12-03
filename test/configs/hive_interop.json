@@ -1,0 +1,22 @@
+{
+  "description": "Interop with Apache Hive's engine (test/sql/interop): the Hive Metastore and HiveServer2 of scripts/hive_interop/docker-compose.yml. verify_read reads the tables Hive wrote (scripts/hive_interop/seed); the tables verify_write writes are read by Hive afterwards (scripts/hive_interop/verify_write.sh). Run with `make test-hive-interop`.",
+  "statically_loaded_extensions": [
+    "core_functions",
+    "parquet",
+    "json",
+    "avro",
+    "hive"
+  ],
+  "test_env": [
+    {
+      "env_name": "HIVE_INTEROP_METASTORE_URI",
+      "env_value": "thrift://localhost:9084"
+    },
+    {
+      "env_name": "HIVE_INTEROP_WAREHOUSE",
+      "env_value": "/tmp/duckdb-hive-interop-warehouse/duckdb"
+    }
+  ],
+  "skip_tests": [],
+  "skip_error_messages": []
+}

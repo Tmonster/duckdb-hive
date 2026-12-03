@@ -1,0 +1,41 @@
+# name: test/sql/interop/verify_write/formats.test
+# description: DuckDB writes text (delimited) and JSON tables, also with CREATE TABLE AS; Hive's engine reads them afterwards (formats.hql, compared to formats.hql.out by scripts/hive_interop/verify_write.sh)
+# group: [verify_write]
+
+require parquet
+
+require json
+
+require hive
+
+require-env HIVE_INTEROP_METASTORE_URI
+
+require-env HIVE_INTEROP_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_INTEROP_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_INTEROP_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.interop_write_formats CASCADE;
+
+statement ok
+CREATE SCHEMA hms.interop_write_formats;
+
+statement ok
+CREATE TABLE hms.interop_write_formats.text_pipe (id INTEGER, name VARCHAR, amount DOUBLE)
+WITH (format = 'csv', delimiter = '|');
+
+statement ok
+INSERT INTO hms.interop_write_formats.text_pipe VALUES (1, 'alpha', 1.5), (2, 'beta', NULL);
+
+statement ok
+CREATE TABLE hms.interop_write_formats.json_rows (id INTEGER, name VARCHAR, score DOUBLE) WITH (format = 'json');
+
+statement ok
+INSERT INTO hms.interop_write_formats.json_rows VALUES (1, 'j1', 0.5), (2, 'j2', NULL);
+
+statement ok
+CREATE TABLE hms.interop_write_formats.ctas_parquet AS SELECT range::INTEGER AS id, 'r' || range AS name FROM range(3);
+
+statement ok
+CREATE TABLE hms.interop_write_formats.ctas_text WITH (format = 'csv') AS SELECT range::INTEGER AS id FROM range(2);

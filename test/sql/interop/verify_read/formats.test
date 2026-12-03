@@ -1,0 +1,42 @@
+# name: test/sql/interop/verify_read/formats.test
+# description: Hive's engine wrote the tables (scripts/hive_interop/seed/verify_read.sql): DuckDB reads Hive's text (default and comma delimited), JSON and Avro tables
+# group: [verify_read]
+
+require parquet
+
+require json
+
+require hive
+
+require-env HIVE_INTEROP_METASTORE_URI
+
+statement ok
+ATTACH '{HIVE_INTEROP_METASTORE_URI}' AS hms (TYPE hive);
+
+# Hive's default field delimiter is \001
+query ITR
+SELECT * FROM hms.interop_read.text_default ORDER BY id;
+----
+1	alpha	1.5
+2	beta	NULL
+3	NULL	3.25
+
+query IT
+SELECT * FROM hms.interop_read.text_comma ORDER BY id;
+----
+1	x
+2	y
+
+query ITR
+SELECT * FROM hms.interop_read.json_rows ORDER BY id;
+----
+1	j1	0.5
+2	j2	NULL
+
+require avro
+
+query ITR
+SELECT * FROM hms.interop_read.avro_rows ORDER BY id;
+----
+1	a1	10.5
+2	a2	20.25
