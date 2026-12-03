@@ -77,7 +77,14 @@ a `--test-config` they are skipped.
   container, as the metastore creates the directories of what it registers. The metastore keeps its state between
   runs, so the tests drop their databases first.
 
-CI (`.github/workflows/LocalHiveTests.yml`) runs each config in a job of its own; only the Hive Metastore job starts
-containers.
+- `test/configs/hive_interop.json`: interop with Apache Hive's engine, `test/sql/interop`. A Hive Metastore and a
+  HiveServer2 (4.0.1) from `scripts/hive_interop/docker-compose.yml`: `make hive-interop-fixture`,
+  `make test-hive-interop`, `make hive-interop-fixture-down`. Hive writes the tables `verify_read` reads
+  (`scripts/hive_interop/seed/verify_read.sql`); after the `verify_write` tests wrote their tables, Hive reads them
+  and its results are compared to the `.hql.out` file next to each test (`scripts/hive_interop/verify_write.sh`,
+  `HIVE_INTEROP_UPDATE=1` rewrites them). The metastore listens on port 9084, so both fixtures can run together.
+
+CI runs each config in a job of its own (`.github/workflows/LocalHiveTests.yml`,
+`.github/workflows/HiveInteropTests.yml`); the Hive Metastore and Hive interop jobs start containers.
 
 `TEST_BUILD=relassert` runs the tests of a `make relassert` build.

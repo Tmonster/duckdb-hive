@@ -1,0 +1,56 @@
+# name: test/sql/interop/verify_read/types.test
+# description: Hive's engine wrote the tables (scripts/hive_interop/seed/verify_read.sql): DuckDB reads Hive's primitive and nested types from Parquet
+# group: [verify_read]
+
+require parquet
+
+require json
+
+require hive
+
+require-env HIVE_INTEROP_METASTORE_URI
+
+statement ok
+ATTACH '{HIVE_INTEROP_METASTORE_URI}' AS hms (TYPE hive);
+
+query T
+SELECT column_type FROM (DESCRIBE hms.interop_read.parquet_types);
+----
+TINYINT
+SMALLINT
+INTEGER
+BIGINT
+FLOAT
+DOUBLE
+DECIMAL(10,2)
+VARCHAR
+VARCHAR
+VARCHAR
+BOOLEAN
+DATE
+TIMESTAMP
+BLOB
+
+query IIIIRRRTTTTTTT
+SELECT * FROM hms.interop_read.parquet_types ORDER BY c_int NULLS LAST;
+----
+-2	-20	-200	-2000	-0.5	-4.75	-0.01	two	v2	de	false	1999-12-31	1999-12-31 23:59:59.123	b2
+1	10	100	1000	1.5	2.25	123.45	one	v1	abc	true	2024-01-01	2024-01-01 10:00:00	b1
+NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+query I
+SELECT count(*) FROM hms.interop_read.parquet_types WHERE c_decimal > 100 AND c_date = DATE '2024-01-01';
+----
+1
+
+query ITTT
+SELECT id, tags, attrs, point FROM hms.interop_read.parquet_nested ORDER BY id;
+----
+1	[a, b]	{k1=1, k2=2}	{'x': 1.0, 'y': 2.0}
+2	[]	{k3=3}	{'x': -1.5, 'y': 0.0}
+
+query IIR
+SELECT id, attrs['k2'], point.x FROM hms.interop_read.parquet_nested ORDER BY id;
+----
+1	2	1.0
+2	NULL	-1.5

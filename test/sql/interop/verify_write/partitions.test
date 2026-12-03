@@ -1,0 +1,46 @@
+# name: test/sql/interop/verify_write/partitions.test
+# description: DuckDB writes a partitioned Parquet table in two INSERTs, registering new partitions; Hive's engine reads the rows and the partitions afterwards (partitions.hql, compared to partitions.hql.out by scripts/hive_interop/verify_write.sh)
+# group: [verify_write]
+
+require parquet
+
+require json
+
+require hive
+
+require-env HIVE_INTEROP_METASTORE_URI
+
+require-env HIVE_INTEROP_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_INTEROP_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_INTEROP_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.interop_write_partitions CASCADE;
+
+statement ok
+CREATE SCHEMA hms.interop_write_partitions;
+
+statement ok
+CREATE TABLE hms.interop_write_partitions.orders (id INTEGER, amount DOUBLE, region VARCHAR, dt VARCHAR)
+PARTITIONED BY (region, dt);
+
+statement ok
+INSERT INTO hms.interop_write_partitions.orders VALUES
+	(1, 10, 'eu', '2024-01-01'), (2, 20, 'eu', '2024-01-02'), (3, 30, 'us', '2024-01-01');
+
+# an existing partition gets another file, a new one is registered
+statement ok
+INSERT INTO hms.interop_write_partitions.orders VALUES (4, 40, 'eu', '2024-01-01'), (5, 50, 'apac', '2024-01-03');
+
+query I
+SELECT count(*) FROM hms.interop_write_partitions.orders;
+----
+5
+
+# an integer partition key
+statement ok
+CREATE TABLE hms.interop_write_partitions.events (id INTEGER, name VARCHAR, yr INTEGER) PARTITIONED BY (yr);
+
+statement ok
+INSERT INTO hms.interop_write_partitions.events VALUES (1, 'e1', 2023), (2, 'e2', 2024), (3, 'e3', 2024);

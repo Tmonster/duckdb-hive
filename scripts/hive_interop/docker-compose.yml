@@ -1,0 +1,44 @@
+# Apache Hive (4.0.1) for the interop tests of test/sql/interop (`make hive-interop-fixture`): a Hive Metastore and a
+# HiveServer2 that uses it, so that tables are written and read by Hive's own engine as well as by DuckDB. The tables
+# live on the local file system below /tmp/duckdb-hive-interop-warehouse, mounted at the same path in both containers:
+# the metastore creates the directories of what it registers, Hive and DuckDB write the files.
+#
+# The metastore is published on port 9084 (not 9083), so this can run next to scripts/hive_metastore. HiveServer2 is
+# not published: the tests run beeline inside its container (scripts/hive_interop/beeline.sh).
+name: duckdb-hive-interop
+services:
+  metastore:
+    image: apache/hive:4.0.1
+    ports:
+      - "127.0.0.1:9084:9083"
+    environment:
+      - SERVICE_NAME=metastore
+      - HIVE_CUSTOM_CONF_DIR=/hive_custom_conf
+    volumes:
+      - ./conf/metastore:/hive_custom_conf:ro
+      - /tmp/duckdb-hive-interop-warehouse:/tmp/duckdb-hive-interop-warehouse
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9083'"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  hiveserver2:
+    image: apache/hive:4.0.1
+    depends_on:
+      metastore:
+        condition: service_healthy
+    environment:
+      - SERVICE_NAME=hiveserver2
+      - HIVE_CUSTOM_CONF_DIR=/hive_custom_conf
+    volumes:
+      - ./conf/hiveserver2:/hive_custom_conf:ro
+      - /tmp/duckdb-hive-interop-warehouse:/tmp/duckdb-hive-interop-warehouse
+      # the Hive side of the tests: the seed of verify_read and the queries of verify_write
+      - ../../test/sql/interop:/interop:ro
+      - ./seed:/seed:ro
+    healthcheck:
+      test: ["CMD-SHELL", "beeline -u jdbc:hive2://localhost:10000/ -e 'SELECT 1' > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 60s
+      retries: 30

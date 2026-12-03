@@ -26,3 +26,19 @@ test-hive-duckdb:
 	ASAN_OPTIONS=detect_container_overflow=0 ./build/$(TEST_BUILD)/test/unittest --test-config test/configs/local_hive_duckdb.json 'test/sql/*'
 test-hms:
 	ASAN_OPTIONS=detect_container_overflow=0 ./build/$(TEST_BUILD)/test/unittest --test-config test/configs/local_hms.json 'test/sql/*'
+
+# Interop with Apache Hive's engine (test/sql/interop): a Hive Metastore and a HiveServer2 from
+# scripts/hive_interop/docker-compose.yml (start them with `make hive-interop-fixture` first). Hive writes the tables
+# verify_read reads (scripts/hive_interop/seed), and reads the tables verify_write writes, comparing its results to
+# the .hql.out files next to the tests (scripts/hive_interop/verify_write.sh)
+HIVE_INTEROP_COMPOSE=docker compose -f scripts/hive_interop/docker-compose.yml
+HIVE_INTEROP_WAREHOUSE_DIR=/tmp/duckdb-hive-interop-warehouse
+hive-interop-fixture:
+	mkdir -p $(HIVE_INTEROP_WAREHOUSE_DIR) && chmod 777 $(HIVE_INTEROP_WAREHOUSE_DIR)
+	$(HIVE_INTEROP_COMPOSE) up -d --wait
+hive-interop-fixture-down:
+	$(HIVE_INTEROP_COMPOSE) down -v --remove-orphans
+test-hive-interop:
+	./scripts/hive_interop/beeline.sh -f /seed/verify_read.sql > /dev/null
+	ASAN_OPTIONS=detect_container_overflow=0 ./build/$(TEST_BUILD)/test/unittest --test-config test/configs/hive_interop.json 'test/sql/interop/*'
+	./scripts/hive_interop/verify_write.sh
