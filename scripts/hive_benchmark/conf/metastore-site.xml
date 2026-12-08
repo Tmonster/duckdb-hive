@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<configuration>
+  <property><name>javax.jdo.option.ConnectionURL</name><value>jdbc:postgresql://postgres:5432/metastore</value></property>
+  <property><name>javax.jdo.option.ConnectionDriverName</name><value>org.postgresql.Driver</value></property>
+  <property><name>javax.jdo.option.ConnectionUserName</name><value>hive</value></property>
+  <property><name>javax.jdo.option.ConnectionPassword</name><value>hive</value></property>
+  <property><name>metastore.warehouse.dir</name><value>file:///tmp/duckdb-hive-benchmark-warehouse/managed</value></property>
+  <property><name>metastore.warehouse.external.dir</name><value>file:///tmp/duckdb-hive-benchmark-warehouse/external</value></property>
+  <property><name>hive.metastore.event.db.notification.api.auth</name><value>false</value></property>
+  <!-- add_partitions_req and get_partitions of the 100k partitions of benchmark/many_partitions exceed the 100 MB default -->
+  <property><name>metastore.server.max.message.size</name><value>2147483647</value></property>
+</configuration>

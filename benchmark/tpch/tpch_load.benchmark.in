@@ -1,0 +1,36 @@
+require parquet
+
+require hive
+
+require tpch
+
+cache hive_tpch_${SF_NAME}.duckdb
+
+load
+CALL dbgen(sf=${SF});
+ATTACH 'thrift://localhost:9085' AS hms (TYPE hive, DEFAULT_LOCATION '/tmp/duckdb-hive-benchmark-warehouse/benchmark');
+CREATE SCHEMA IF NOT EXISTS hms.bench_tpch_${SF_NAME};
+CREATE TABLE IF NOT EXISTS hms.bench_tpch_${SF_NAME}.lineitem PARTITIONED BY (l_shipdate) AS SELECT * FROM lineitem;
+CREATE TABLE IF NOT EXISTS hms.bench_tpch_${SF_NAME}.orders PARTITIONED BY (o_orderdate) AS SELECT * FROM orders;
+CREATE TABLE IF NOT EXISTS hms.bench_tpch_${SF_NAME}.customer AS SELECT * FROM customer;
+CREATE TABLE IF NOT EXISTS hms.bench_tpch_${SF_NAME}.part AS SELECT * FROM part;
+CREATE TABLE IF NOT EXISTS hms.bench_tpch_${SF_NAME}.partsupp AS SELECT * FROM partsupp;
+CREATE TABLE IF NOT EXISTS hms.bench_tpch_${SF_NAME}.supplier AS SELECT * FROM supplier;
+CREATE TABLE IF NOT EXISTS hms.bench_tpch_${SF_NAME}.nation AS SELECT * FROM nation;
+CREATE TABLE IF NOT EXISTS hms.bench_tpch_${SF_NAME}.region AS SELECT * FROM region;
+DROP TABLE lineitem;
+DROP TABLE orders;
+DROP TABLE customer;
+DROP TABLE part;
+DROP TABLE partsupp;
+DROP TABLE supplier;
+DROP TABLE nation;
+DROP TABLE region;
+CREATE TABLE hive_tpch_${SF_NAME}_loaded AS SELECT 1 AS loaded;
+USE hms.bench_tpch_${SF_NAME};
+SET enable_external_file_cache=false;
+
+reload
+ATTACH 'thrift://localhost:9085' AS hms (TYPE hive, DEFAULT_LOCATION '/tmp/duckdb-hive-benchmark-warehouse/benchmark');
+USE hms.bench_tpch_${SF_NAME};
+SET enable_external_file_cache=false;
