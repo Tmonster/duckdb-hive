@@ -2,12 +2,16 @@
 # description: ${DESCRIPTION}
 # group: [many_partitions]
 
-# A parquet Hive table with ${PARTITIONS} partitions (one per day from 2000-01-01, 10 rows and one file each) in the Hive
-# Metastore of scripts/hive_benchmark (catalog in Postgres, files on the local file system). The data is tiny, so the
-# timings are the metadata: the metastore calls (every partition of the table is fetched per statement), the partition
-# filter and the listing of the partitions read. The load inserts 5000 partitions per statement: DuckDB's partitioned
-# write slows down superlinearly with the number of partitions of one statement. The load skips batches whose first
-# partition exists: `make hive-benchmark-fixture-down` to rebuild the table.
+# A parquet Hive table t with ${PARTITIONS} partitions (one per day from 2000-01-01, 10 rows and one file each, a VARCHAR
+# key dt) in the Hive Metastore of scripts/hive_benchmark (catalog in Postgres, files on the local file system), and t_date
+# over the same files with a DATE key dt, its partitions registered by hive_repair_table. The data is tiny, so the timings
+# are the metadata: the metastore calls, the partition filter and the listing of the partitions read. CACHE_SCOPE is
+# hive_metadata_cache_scope: under 'transaction' every statement fetches every partition of the table, under 'connection'
+# the timed runs reuse the partitions the untimed first run fetched, so they time the partition filter. The load inserts
+# 5000 partitions per statement: DuckDB's partitioned write slows down superlinearly with the number of partitions of one
+# statement. hive_repair_table registers the partitions of t_date in one metastore call, which takes minutes at 100k
+# partitions (hence the TIMEOUT). The load skips batches whose first partition exists and the partitions t_date has:
+# `make hive-benchmark-fixture-down` to rebuild the tables.
 
 require parquet
 
@@ -15,8 +19,11 @@ require hive
 
 cache hive_many_partitions_${NAME}.duckdb
 
+init
+SET hive_metadata_cache_scope = '${CACHE_SCOPE}';
+
 load
-ATTACH 'thrift://localhost:9085' AS hms (TYPE hive, DEFAULT_LOCATION '/tmp/duckdb-hive-benchmark-warehouse/benchmark');
+ATTACH 'thrift://localhost:9085' AS hms (TYPE hive, TIMEOUT 1800, DEFAULT_LOCATION '/tmp/duckdb-hive-benchmark-warehouse/benchmark');
 CREATE SCHEMA IF NOT EXISTS hms.bench_many_partitions_${NAME};
 CREATE TABLE IF NOT EXISTS hms.bench_many_partitions_${NAME}.t (id BIGINT, value DOUBLE, dt VARCHAR) PARTITIONED BY (dt);
 INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(0, least(5000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 0, '%Y-%m-%d'));
@@ -39,6 +46,8 @@ INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) 
 INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(85000, least(90000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 85000, '%Y-%m-%d'));
 INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(90000, least(95000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 90000, '%Y-%m-%d'));
 INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(95000, least(100000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 95000, '%Y-%m-%d'));
+CREATE TABLE IF NOT EXISTS hms.bench_many_partitions_${NAME}.t_date (id BIGINT, value DOUBLE, dt DATE) PARTITIONED BY (dt) WITH (location = '/tmp/duckdb-hive-benchmark-warehouse/benchmark/bench_many_partitions_${NAME}/t');
+CALL hive_repair_table('hms.bench_many_partitions_${NAME}.t_date');
 CREATE TABLE hive_many_partitions_${NAME}_loaded AS SELECT 1 AS loaded;
 USE hms.bench_many_partitions_${NAME};
 SET enable_external_file_cache=false;

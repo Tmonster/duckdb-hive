@@ -1,0 +1,11 @@
+# name: benchmark/many_partitions/100k/or_date.benchmark
+# description: Run benchmark/many_partitions/queries/or_date.sql on a Hive table with 100000 DATE partitions in the Hive Metastore (Postgres), its partitions cached for the connection
+# group: [100k]
+
+template benchmark/many_partitions/many_partitions.benchmark.in
+NAME=100k
+PARTITIONS=100000
+QUERY=or_date
+CACHE_SCOPE=connection
+RESULT_COLUMNS=ii
+RESULT=1040	29436940.0

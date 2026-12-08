@@ -1,0 +1,3 @@
+SELECT count(*), sum(value)
+FROM t_date
+WHERE (dt BETWEEN DATE '2010-01-01' AND DATE '2010-12-31' OR dt BETWEEN DATE '2020-01-01' AND DATE '2020-12-31') AND dayofweek(dt) = 0;
