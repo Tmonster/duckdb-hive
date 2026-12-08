@@ -1,0 +1,19 @@
+# name: ${FILE_PATH}
+# description: ${DESCRIPTION}
+# group: [tpch]
+
+# Q11's substitution parameter depends on the scale factor (FRACTION = 0.0001 / SF), so this runs DuckDB's query text for
+# the scale factor instead of the shared one, and checks the answer in a deterministic order (ties on the ORDER BY key),
+# as DuckDB's benchmark/tpch/sf10/q11.benchmark does.
+
+include benchmark/tpch/tpch_load.benchmark.in
+
+name Q11
+group tpch_hive
+subgroup ${SF_NAME}
+
+run duckdb/benchmark/tpch/${SF_NAME}/q11.sql
+
+result_query duckdb/extension/tpch/dbgen/answers/sf${SF}/q11.csv
+SELECT ps_partkey, value FROM __answer ORDER BY value DESC, ps_partkey
+----

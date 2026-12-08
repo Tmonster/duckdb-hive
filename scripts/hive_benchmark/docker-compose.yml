@@ -1,0 +1,48 @@
+# A Hive Metastore (Thrift, port 9085) that keeps its catalog in Postgres over JDBC, as production metastores do, for the
+# benchmarks under benchmark/ (`make hive-benchmark-fixture`). The tables live on the local file system below
+# /tmp/duckdb-hive-benchmark-warehouse, mounted at the same path in the container: the metastore creates the directories
+# of what it registers, DuckDB writes the files. The image has no Postgres driver: the fixture target downloads it to
+# scripts/hive_benchmark/lib.
+#
+# Port 9085, so this can run next to scripts/hive_metastore (9083) and scripts/hive_interop (9084).
+name: duckdb-hive-benchmark
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      - POSTGRES_DB=metastore
+      - POSTGRES_USER=hive
+      - POSTGRES_PASSWORD=hive
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hive -d metastore"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  metastore:
+    image: apache/hive:4.0.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:9085:9083"
+    environment:
+      - SERVICE_NAME=metastore
+      - DB_DRIVER=postgres
+      - HIVE_CUSTOM_CONF_DIR=/hive_custom_conf
+      # the entrypoint sets -Xmx1G first: listing the 100k partitions of benchmark/many_partitions needs more
+      - SERVICE_OPTS=-Xmx4G
+    volumes:
+      - ./conf:/hive_custom_conf:ro
+      - ./lib/postgresql.jar:/opt/hive/lib/postgresql.jar:ro
+      - /tmp/duckdb-hive-benchmark-warehouse:/tmp/duckdb-hive-benchmark-warehouse
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9083'"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+volumes:
+  postgres-data:

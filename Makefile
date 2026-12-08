@@ -42,3 +42,23 @@ test-hive-interop:
 	./scripts/hive_interop/beeline.sh -f /seed/verify_read.sql > /dev/null
 	ASAN_OPTIONS=detect_container_overflow=0 ./build/$(TEST_BUILD)/test/unittest --test-config test/configs/hive_interop.json 'test/sql/interop/*'
 	./scripts/hive_interop/verify_write.sh
+
+# The benchmarks of benchmark/ (TPC-H and TPC-DS at SF10, many_partitions): a Hive Metastore that keeps its catalog in
+# Postgres over JDBC, from scripts/hive_benchmark/docker-compose.yml. The fixture downloads the Postgres JDBC driver,
+# which the Hive image lacks. `make hive-benchmark-fixture`, then for example
+# `./build/release/benchmark/benchmark_runner 'benchmark/tpch/sf10/.*'`
+HIVE_BENCHMARK_COMPOSE=docker compose -f scripts/hive_benchmark/docker-compose.yml
+HIVE_BENCHMARK_WAREHOUSE_DIR=/tmp/duckdb-hive-benchmark-warehouse
+PG_JDBC_VERSION=42.7.4
+PG_JDBC_SHA256=188976721ead8e8627eb6d8389d500dccc0c9bebd885268a3047180274a6031e
+PG_JDBC_JAR=scripts/hive_benchmark/lib/postgresql.jar
+$(PG_JDBC_JAR):
+	mkdir -p $(dir $@)
+	curl -sSfL -o $@.tmp https://repo1.maven.org/maven2/org/postgresql/postgresql/$(PG_JDBC_VERSION)/postgresql-$(PG_JDBC_VERSION).jar
+	echo "$(PG_JDBC_SHA256)  $@.tmp" | sha256sum -c -
+	mv $@.tmp $@
+hive-benchmark-fixture: $(PG_JDBC_JAR)
+	mkdir -p $(HIVE_BENCHMARK_WAREHOUSE_DIR) && chmod 777 $(HIVE_BENCHMARK_WAREHOUSE_DIR)
+	$(HIVE_BENCHMARK_COMPOSE) up -d --wait
+hive-benchmark-fixture-down:
+	$(HIVE_BENCHMARK_COMPOSE) down -v --remove-orphans

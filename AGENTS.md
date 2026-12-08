@@ -46,6 +46,15 @@ Tests only for one backend use `require-env HIVE_TEST_CONFIG duckdb|thrift`.
 Test targets don't build first (`TEST_BUILD=release` by default). Test format is DuckDB's sqllogictest. Do not add
 `PRAGMA enable_verification`. Test error paths, not just the happy path.
 
+## Benchmarks
+
+`benchmark/` (TPC-H and TPC-DS SF10 partitioned per day, `many_partitions` with 10k/100k partitions) runs against the
+Hive Metastore of `scripts/hive_benchmark/docker-compose.yml` (catalog in Postgres over JDBC, port 9085; `make
+hive-benchmark-fixture`). The runner loads the hive extension from `DUCKDB_BENCHMARK_EXTENSION_DIRECTORY` (see
+`README.md`). Loads use `CREATE TABLE IF NOT EXISTS`, so tables survive between runs until `make
+hive-benchmark-fixture-down`. Write at most a few thousand partitions per statement: DuckDB's partitioned copy slows
+down superlinearly with the number of partitions. `.github/workflows/Regression.yml` compares PR and base timings.
+
 ## Architecture
 
 - **Entry point** `src/hive_extension.cpp`: registers the `hive` StorageExtension, the table functions, the `hive_ddl`

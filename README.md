@@ -88,3 +88,30 @@ CI runs each config in a job of its own (`.github/workflows/LocalHiveTests.yml`,
 `.github/workflows/HiveInteropTests.yml`); the Hive Metastore and Hive interop jobs start containers.
 
 `TEST_BUILD=relassert` runs the tests of a `make relassert` build.
+
+## Benchmarks
+
+The benchmarks under `benchmark/` read parquet Hive tables of a Hive Metastore that keeps its catalog in Postgres over
+JDBC, as production metastores do (`scripts/hive_benchmark/docker-compose.yml`, port 9085; the fixture downloads the
+Postgres JDBC driver, which the Hive image lacks). The files live on the local file system below
+`/tmp/duckdb-hive-benchmark-warehouse`.
+
+- `benchmark/tpch/sf10`, `benchmark/tpcds/sf10`: TPC-H and TPC-DS at SF10, DuckDB's queries and answers. The fact tables
+  are partitioned per day on their date column (`l_shipdate`, `o_orderdate`, `ss_sold_date_sk`, ...: about 2500
+  partitions for TPC-H's, 1800 for TPC-DS's), the dimension tables are unpartitioned.
+- `benchmark/many_partitions/10k`, `100k`: a table with 10k or 100k partitions of one tiny file each; point, range,
+  IN-list, join-filter and full scans, and `hive_partitions`. The data is tiny, so these time the metadata.
+
+The first run of a suite generates the data and writes the tables (several minutes at SF10); later runs reuse them.
+Build with `BUILD_BENCHMARK=1` and without assertions (the TPC-DS load trips one of DuckDB's), then:
+
+```sh
+BUILD_BENCHMARK=1 GEN=ninja make release
+make hive-benchmark-fixture
+export DUCKDB_BENCHMARK_EXTENSION_DIRECTORY="$(dirname "$(find "$PWD/build/release/repository" -name hive.duckdb_extension)")"
+./build/release/benchmark/benchmark_runner 'benchmark/tpch/sf10/.*'
+make hive-benchmark-fixture-down   # drops the metastore and its tables
+```
+
+`.github/workflows/Regression.yml` runs each suite on pull requests and compares the timings with the base branch
+(`duckdb/scripts/regression/test_runner.py`).

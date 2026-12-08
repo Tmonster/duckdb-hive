@@ -1,0 +1,10 @@
+# name: benchmark/many_partitions/100k/list_partitions.benchmark
+# description: Run benchmark/many_partitions/queries/list_partitions.sql on a Hive table with 100000 partitions in the Hive Metastore (Postgres)
+# group: [100k]
+
+template benchmark/many_partitions/many_partitions.benchmark.in
+NAME=100k
+PARTITIONS=100000
+QUERY=list_partitions
+RESULT_COLUMNS=i
+RESULT=100000

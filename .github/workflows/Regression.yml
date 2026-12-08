@@ -1,0 +1,208 @@
+# Regression run of the benchmarks under benchmark/ (modelled on duckdb-aws-glue's Regression.yml): one job builds the
+# benchmark runner for the PR and for its merge base with the base branch, then one job per suite compares the timings of
+# both with duckdb/scripts/regression/test_runner.py. The benchmarks read Hive tables of the Hive Metastore of
+# scripts/hive_benchmark (catalog in Postgres over JDBC, files on the local file system), so no network or credentials
+# are involved. On main only the build runs, to save the ccache that PR branches restore from.
+#
+# The suites: TPC-H and TPC-DS at SF10 with the fact tables partitioned per day on their date columns, and
+# many_partitions (10k and 100k partitions with tiny files: the timings are the metadata).
+
+name: Regression
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: 'Git ref to test'
+        type: string
+      base_hash:
+        description: 'Base hash'
+        type: string
+  push:
+    branches:
+      - main
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+
+concurrency:
+  group: regression-${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}-${{ github.ref != 'refs/heads/main' || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GIT_REF: ${{ inputs.git_ref != '' && inputs.git_ref || github.sha }}
+  BASE_BRANCH: ${{ github.base_ref || 'main' }}
+  BASE_HASH: ${{ inputs.base_hash }}
+
+jobs:
+  build-benchmark-runners:
+    name: Build Benchmark Runners
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    env:
+      GEN: ninja
+      # lets the base build in base/ hit the ccache entries of the PR build
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+      IS_MAIN: ${{ github.ref == 'refs/heads/main' }}
+      BUILD_BENCHMARK: 1
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ env.GIT_REF }}
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq ninja-build
+
+      - name: Setup Ccache
+        uses: ./duckdb/.github/actions/ccache-action
+        with:
+          key: regression
+          save: ${{ github.ref == 'refs/heads/main' }}
+
+      # No assertions: the TPC-DS load writes partitions with a NULL value, which trips a D_ASSERT in DuckDB's
+      # partitioned copy (benchmark/tpcds/tpcds.benchmark.in). Two links at a time, as in LocalHiveTests.yml.
+      - name: Build Benchmark (release)
+        uses: duckdb/duckdb-ci/build-duckdb@main
+        with:
+          build-type: release
+          build: make release EXT_RELEASE_FLAGS="-DDUCKDB_RELEASE_LINK_JOBS=2"
+          vcpkg-commit: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 # Release 2026.06.2
+
+      - name: Select base ref
+        if: env.IS_MAIN != 'true'
+        run: |
+          git fetch origin "${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
+          if [[ -n "${BASE_HASH}" ]]; then
+            BASE_REF="${BASE_HASH}"
+          elif [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            BASE_REF="$(git merge-base "${GIT_REF}" "origin/${BASE_BRANCH}")"
+          else
+            BASE_REF="$(git rev-parse "origin/${BASE_BRANCH}")"
+          fi
+          if [[ -z "${BASE_REF}" ]]; then
+            echo "Failed to compute the base ref against origin/${BASE_BRANCH}"
+            exit 1
+          fi
+          echo "Selected base ref: ${BASE_REF}"
+          echo "BASE_REF=${BASE_REF}" >> "$GITHUB_ENV"
+
+      - name: Checkout Base Branch
+        if: env.IS_MAIN != 'true'
+        run: |
+          rm -rf base
+          git clone . base
+          cd base
+          git checkout "${BASE_REF}"
+          git submodule update --init --recursive
+
+      - name: Build Base Benchmark (release)
+        if: env.IS_MAIN != 'true'
+        uses: duckdb/duckdb-ci/build-duckdb@main
+        with:
+          build-type: release
+          build: make -C base release EXT_RELEASE_FLAGS="-DDUCKDB_RELEASE_LINK_JOBS=2"
+          vcpkg-commit: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
+
+      # test_runner.py points each runner at the extensions next to its build (build/release/repository). A base that
+      # predates an extension the benchmarks require (tpch and tpcds before they were added) gets the PR's build of it.
+      - name: Complete the base extensions
+        if: env.IS_MAIN != 'true'
+        run: |
+          new_dir="$(dirname "$(find build/release/repository -name hive.duckdb_extension)")"
+          base_dir="$(dirname "$(find base/build/release/repository -name hive.duckdb_extension)")"
+          for extension in "${new_dir}"/*.duckdb_extension; do
+            if [[ ! -e "${base_dir}/$(basename "${extension}")" ]]; then
+              echo "The base has no $(basename "${extension}"): using the PR's"
+              cp "${extension}" "${base_dir}/"
+            fi
+          done
+
+      - name: Upload benchmark runners
+        if: env.IS_MAIN != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-runners
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            build/release/benchmark/benchmark_runner
+            build/release/repository
+            base/build/release/benchmark/benchmark_runner
+            base/build/release/repository
+
+  regression-test-benchmark-runner:
+    name: Regression Tests (${{ matrix.name }})
+    needs: build-benchmark-runners
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: TPC-H SF10
+            benchmarks: '^benchmark/tpch/sf10/q[0-9]+\.benchmark$'
+            load: benchmark/tpch/sf10/q01.benchmark
+          - name: TPC-DS SF10
+            benchmarks: '^benchmark/tpcds/sf10/q[0-9]+\.benchmark$'
+            load: benchmark/tpcds/sf10/q01.benchmark
+          - name: many partitions
+            benchmarks: '^benchmark/many_partitions/(10k|100k)/[a-z_]+\.benchmark$'
+            load: 'benchmark/many_partitions/(10k|100k)/point.benchmark'
+    env:
+      BENCHMARKS: ${{ matrix.benchmarks }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.GIT_REF }}
+          submodules: recursive
+
+      - name: Free disk space
+        uses: ./duckdb/.github/actions/cleanup_runner
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - uses: docker/setup-compose-action@v1
+
+      # starts while the runners download
+      - name: Start the Hive Metastore (Postgres)
+        run: make hive-benchmark-fixture
+
+      - name: Download benchmark runners
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-runners
+
+      - name: Restore permissions
+        run: chmod +x build/release/benchmark/benchmark_runner base/build/release/benchmark/benchmark_runner
+
+      # Generates the data and writes the Hive tables once, with the PR runner: test_runner.py links the cache files of
+      # duckdb_benchmark_data into the directory of each runner, so neither loads again.
+      - name: Load benchmark data
+        run: |
+          export DUCKDB_BENCHMARK_EXTENSION_DIRECTORY="$(dirname "$(find "$PWD/build/release/repository" -name hive.duckdb_extension)")"
+          time build/release/benchmark/benchmark_runner '${{ matrix.load }}' --threads=4 --timed-runs 1 --disable-timeout
+          du -sh duckdb_benchmark_data /tmp/duckdb-hive-benchmark-warehouse
+          df -h .
+
+      # The benchmark files of the PR checkout are run by both runners
+      - name: Regression Test benchmarks
+        run: |
+          mkdir -p .github/regression
+          find benchmark -name '*.benchmark' | sort | grep -E "${BENCHMARKS}" > .github/regression/benchmarks.csv
+          python duckdb/scripts/regression/test_runner.py --old base/build/release/benchmark/benchmark_runner --new build/release/benchmark/benchmark_runner --benchmarks .github/regression/benchmarks.csv --verbose --threads 4 --samples 5 --disable-timeout
+
+      - name: Metastore logs
+        if: always()
+        run: docker compose -f scripts/hive_benchmark/docker-compose.yml logs --no-color metastore | tail -200

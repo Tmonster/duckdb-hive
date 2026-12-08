@@ -1,0 +1,58 @@
+# name: ${FILE_PATH}
+# description: ${DESCRIPTION}
+# group: [many_partitions]
+
+# A parquet Hive table with ${PARTITIONS} partitions (one per day from 2000-01-01, 10 rows and one file each) in the Hive
+# Metastore of scripts/hive_benchmark (catalog in Postgres, files on the local file system). The data is tiny, so the
+# timings are the metadata: the metastore calls (every partition of the table is fetched per statement), the partition
+# filter and the listing of the partitions read. The load inserts 5000 partitions per statement: DuckDB's partitioned
+# write slows down superlinearly with the number of partitions of one statement. The load skips batches whose first
+# partition exists: `make hive-benchmark-fixture-down` to rebuild the table.
+
+require parquet
+
+require hive
+
+cache hive_many_partitions_${NAME}.duckdb
+
+load
+ATTACH 'thrift://localhost:9085' AS hms (TYPE hive, DEFAULT_LOCATION '/tmp/duckdb-hive-benchmark-warehouse/benchmark');
+CREATE SCHEMA IF NOT EXISTS hms.bench_many_partitions_${NAME};
+CREATE TABLE IF NOT EXISTS hms.bench_many_partitions_${NAME}.t (id BIGINT, value DOUBLE, dt VARCHAR) PARTITIONED BY (dt);
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(0, least(5000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 0, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(5000, least(10000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 5000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(10000, least(15000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 10000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(15000, least(20000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 15000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(20000, least(25000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 20000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(25000, least(30000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 25000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(30000, least(35000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 30000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(35000, least(40000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 35000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(40000, least(45000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 40000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(45000, least(50000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 45000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(50000, least(55000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 50000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(55000, least(60000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 55000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(60000, least(65000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 60000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(65000, least(70000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 65000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(70000, least(75000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 70000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(75000, least(80000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 75000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(80000, least(85000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 80000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(85000, least(90000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 85000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(90000, least(95000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 90000, '%Y-%m-%d'));
+INSERT INTO hms.bench_many_partitions_${NAME}.t SELECT d * 10 + r, (d * 10 + r) * 0.5, strftime(DATE '2000-01-01' + d::INTEGER, '%Y-%m-%d') FROM range(95000, least(100000, ${PARTITIONS})) t(d), range(10) u(r) WHERE NOT EXISTS (SELECT 1 FROM hms.bench_many_partitions_${NAME}.t WHERE dt = strftime(DATE '2000-01-01' + 95000, '%Y-%m-%d'));
+CREATE TABLE hive_many_partitions_${NAME}_loaded AS SELECT 1 AS loaded;
+USE hms.bench_many_partitions_${NAME};
+SET enable_external_file_cache=false;
+
+reload
+ATTACH 'thrift://localhost:9085' AS hms (TYPE hive, DEFAULT_LOCATION '/tmp/duckdb-hive-benchmark-warehouse/benchmark');
+USE hms.bench_many_partitions_${NAME};
+SET enable_external_file_cache=false;
+
+name many_partitions_${NAME}_${QUERY}
+group many_partitions
+subgroup ${NAME}
+
+run benchmark/many_partitions/queries/${QUERY}.sql
+
+result ${RESULT_COLUMNS}
+${RESULT}

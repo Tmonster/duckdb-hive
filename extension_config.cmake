@@ -14,3 +14,7 @@ if (NOT MINGW)
         SUBMODULES "third_party/avro-c"
     )
 endif()
+
+# dbgen / dsdgen for the TPC-H and TPC-DS benchmarks under benchmark/tpch and benchmark/tpcds
+duckdb_extension_load(tpch)
+duckdb_extension_load(tpcds)

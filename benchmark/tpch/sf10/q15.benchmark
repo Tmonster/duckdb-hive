@@ -1,0 +1,9 @@
+# name: benchmark/tpch/sf10/q15.benchmark
+# description: Run query 15 from the TPC-H benchmark at SF10 on Hive tables of the Hive Metastore (Postgres)
+# group: [sf10]
+
+template benchmark/tpch/tpch.benchmark.in
+QUERY_NUMBER=15
+QUERY_NUMBER_PADDED=15
+SF=10
+SF_NAME=sf10

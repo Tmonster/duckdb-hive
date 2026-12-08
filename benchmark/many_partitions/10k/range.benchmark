@@ -1,0 +1,10 @@
+# name: benchmark/many_partitions/10k/range.benchmark
+# description: Run benchmark/many_partitions/queries/range.sql on a Hive table with 10000 partitions in the Hive Metastore (Postgres)
+# group: [10k]
+
+template benchmark/many_partitions/many_partitions.benchmark.in
+NAME=10k
+PARTITIONS=10000
+QUERY=range
+RESULT_COLUMNS=ii
+RESULT=1000	18514750.0

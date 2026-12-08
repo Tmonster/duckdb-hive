@@ -1,0 +1,91 @@
+# name: ${FILE_PATH}
+# description: ${DESCRIPTION}
+# group: [tpcds]
+
+# TPC-DS at scale factor ${SF} generated with dsdgen and written with CTAS to parquet Hive tables of the Hive Metastore
+# of scripts/hive_benchmark (catalog in Postgres, files on the local file system). The fact tables are partitioned by
+# day on their date key (ss_sold_date_sk, ...: about 1800 partitions each, plus the NULL partition; inventory is
+# weekly), the dimension tables are unpartitioned. The queries are DuckDB's, unchanged: they filter date_dim, so the
+# partitions are pruned by the join filters. The local tables are dropped after the load, so the queries read the Hive
+# tables; the cache only keeps a marker table. The load skips tables that already exist in the metastore:
+# `make hive-benchmark-fixture-down` to rebuild them.
+#
+# The load needs a build without assertions: writing a partition with a NULL value more than one batch at a time trips a
+# D_ASSERT in DuckDB's partitioned copy (see benchmark/tpcds in duckdb-aws-glue).
+
+require parquet
+
+require hive
+
+require tpcds
+
+cache hive_tpcds_${SF_NAME}.duckdb
+
+load
+CALL dsdgen(sf=${SF});
+ATTACH 'thrift://localhost:9085' AS hms (TYPE hive, DEFAULT_LOCATION '/tmp/duckdb-hive-benchmark-warehouse/benchmark');
+CREATE SCHEMA IF NOT EXISTS hms.bench_tpcds_${SF_NAME};
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.store_sales PARTITIONED BY (ss_sold_date_sk) AS SELECT * FROM store_sales;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.store_returns PARTITIONED BY (sr_returned_date_sk) AS SELECT * FROM store_returns;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.catalog_sales PARTITIONED BY (cs_sold_date_sk) AS SELECT * FROM catalog_sales;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.catalog_returns PARTITIONED BY (cr_returned_date_sk) AS SELECT * FROM catalog_returns;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.web_sales PARTITIONED BY (ws_sold_date_sk) AS SELECT * FROM web_sales;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.web_returns PARTITIONED BY (wr_returned_date_sk) AS SELECT * FROM web_returns;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.inventory PARTITIONED BY (inv_date_sk) AS SELECT * FROM inventory;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.call_center AS SELECT * FROM call_center;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.catalog_page AS SELECT * FROM catalog_page;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.customer AS SELECT * FROM customer;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.customer_address AS SELECT * FROM customer_address;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.customer_demographics AS SELECT * FROM customer_demographics;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.date_dim AS SELECT * FROM date_dim;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.household_demographics AS SELECT * FROM household_demographics;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.income_band AS SELECT * FROM income_band;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.item AS SELECT * FROM item;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.promotion AS SELECT * FROM promotion;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.reason AS SELECT * FROM reason;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.ship_mode AS SELECT * FROM ship_mode;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.store AS SELECT * FROM store;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.time_dim AS SELECT * FROM time_dim;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.warehouse AS SELECT * FROM warehouse;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.web_page AS SELECT * FROM web_page;
+CREATE TABLE IF NOT EXISTS hms.bench_tpcds_${SF_NAME}.web_site AS SELECT * FROM web_site;
+DROP TABLE store_sales;
+DROP TABLE store_returns;
+DROP TABLE catalog_sales;
+DROP TABLE catalog_returns;
+DROP TABLE web_sales;
+DROP TABLE web_returns;
+DROP TABLE inventory;
+DROP TABLE call_center;
+DROP TABLE catalog_page;
+DROP TABLE customer;
+DROP TABLE customer_address;
+DROP TABLE customer_demographics;
+DROP TABLE date_dim;
+DROP TABLE household_demographics;
+DROP TABLE income_band;
+DROP TABLE item;
+DROP TABLE promotion;
+DROP TABLE reason;
+DROP TABLE ship_mode;
+DROP TABLE store;
+DROP TABLE time_dim;
+DROP TABLE warehouse;
+DROP TABLE web_page;
+DROP TABLE web_site;
+CREATE TABLE hive_tpcds_${SF_NAME}_loaded AS SELECT 1 AS loaded;
+USE hms.bench_tpcds_${SF_NAME};
+SET enable_external_file_cache=false;
+
+reload
+ATTACH 'thrift://localhost:9085' AS hms (TYPE hive, DEFAULT_LOCATION '/tmp/duckdb-hive-benchmark-warehouse/benchmark');
+USE hms.bench_tpcds_${SF_NAME};
+SET enable_external_file_cache=false;
+
+name DSQ${QUERY_NUMBER_PADDED}
+group tpcds_hive
+subgroup ${SF_NAME}
+
+run duckdb/extension/tpcds/dsdgen/queries/${QUERY_NUMBER_PADDED}.sql
+
+result duckdb/extension/tpcds/dsdgen/answers/sf${SF}/${QUERY_NUMBER_PADDED}.csv

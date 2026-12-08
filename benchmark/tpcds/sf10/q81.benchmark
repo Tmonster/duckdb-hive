@@ -1,0 +1,9 @@
+# name: benchmark/tpcds/sf10/q81.benchmark
+# description: Run query 81 from the TPC-DS benchmark at SF10 on Hive tables of the Hive Metastore (Postgres)
+# group: [sf10]
+
+template benchmark/tpcds/tpcds.benchmark.in
+QUERY_NUMBER=81
+QUERY_NUMBER_PADDED=81
+SF=10
+SF_NAME=sf10
