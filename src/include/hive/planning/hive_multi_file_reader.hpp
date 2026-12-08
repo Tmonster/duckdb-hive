@@ -89,12 +89,15 @@ struct HiveScanInfo : public TableFunctionInfo {
 	//! optimizer first asks, once per query and table, or per scan when path-filtered
 	unique_ptr<MultiFileBindData> FooterStatisticsBindData(ClientContext &context,
 	                                                       const MultiFileBindData &bind_data) const;
-	//! The partitions of the table: given at bind (hive_scan), or fetched from the metastore on first use and shared
-	//! with every scan of the table in the query. Never replaced once set, so indexes into it stay valid
+	//! The partitions the scan may read: given at bind (hive_scan), those a filter kept when the first pushdown pruned
+	//! before a cache held them all (fetched by name), or else all of the table's, fetched from the metastore on first
+	//! use and shared with every scan of the table in the query. Never replaced once set, so indexes into it stay valid
 	shared_ptr<const vector<HivePartitionInfo>> Partitions(ClientContext &context) const;
 	bool PartitionsLoaded() const;
-	void SetPartitions(vector<HivePartitionInfo> partitions_p);
-	void SetPartitions(shared_ptr<const vector<HivePartitionInfo>> partitions_p);
+	//! 'unfetched' are the table's partitions pruned before they were fetched, which Partitions() leaves out
+	void SetPartitions(vector<HivePartitionInfo> partitions_p, idx_t unfetched = 0) const;
+	void SetPartitions(shared_ptr<const vector<HivePartitionInfo>> partitions_p, idx_t unfetched = 0) const;
+	idx_t UnfetchedPartitions() const;
 
 private:
 	string FootersCacheKey(bool path_filtered) const;
@@ -104,6 +107,7 @@ private:
 private:
 	mutable annotated_mutex partitions_lock;
 	mutable shared_ptr<const vector<HivePartitionInfo>> partitions DUCKDB_GUARDED_BY(partitions_lock);
+	mutable idx_t unfetched_partitions DUCKDB_GUARDED_BY(partitions_lock) = 0;
 };
 
 //! The data files of a Hive table, listed lazily: nothing is listed until the scan asks for files, and the filters on

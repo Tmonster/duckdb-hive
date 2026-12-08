@@ -63,6 +63,8 @@
 #include "hive/core/hive_types.hpp"
 #include "hive/functions/hive_reader_call.hpp"
 
+#include <numeric>
+
 namespace duckdb {
 
 //! The scan info of the hive scan being bound on this thread. The reader is created by the bound function's own bind
@@ -113,14 +115,20 @@ bool HiveScanInfo::PartitionsLoaded() const {
 	return partitions != nullptr;
 }
 
-void HiveScanInfo::SetPartitions(vector<HivePartitionInfo> partitions_p) {
-	SetPartitions(make_shared_ptr<const vector<HivePartitionInfo>>(std::move(partitions_p)));
+void HiveScanInfo::SetPartitions(vector<HivePartitionInfo> partitions_p, idx_t unfetched) const {
+	SetPartitions(make_shared_ptr<const vector<HivePartitionInfo>>(std::move(partitions_p)), unfetched);
 }
 
-void HiveScanInfo::SetPartitions(shared_ptr<const vector<HivePartitionInfo>> partitions_p) {
+void HiveScanInfo::SetPartitions(shared_ptr<const vector<HivePartitionInfo>> partitions_p, idx_t unfetched) const {
 	annotated_lock_guard<annotated_mutex> guard(partitions_lock);
 	D_ASSERT(!partitions);
 	partitions = std::move(partitions_p);
+	unfetched_partitions = unfetched;
+}
+
+idx_t HiveScanInfo::UnfetchedPartitions() const {
+	annotated_lock_guard<annotated_mutex> guard(partitions_lock);
+	return unfetched_partitions;
 }
 
 idx_t HiveScanInfo::GetPartitionIndexOfFile(const string &path) const {
@@ -449,6 +457,8 @@ void HiveMultiFileList::PlanListings() const {
 			partitions_below_root++;
 		}
 	}
+	// at Hive's default location, as far as is known
+	partitions_below_root += scan_info->UnfetchedPartitions();
 	auto root_pages = (partitions_below_root + S3_KEYS_PER_LIST_PAGE - 1) / S3_KEYS_PER_LIST_PAGE;
 	auto partition_rounds = (below_root.size() + listed_together - 1) / listed_together;
 	auto partition_requests = below_root.size();
@@ -473,7 +483,7 @@ void HiveMultiFileList::PlanListings() const {
 		listing_jobs.push_back(ListingJob {false, vector<idx_t>(separately.begin() + start, separately.begin() + end)});
 	}
 	HiveScanEvent event(scan_info->Describe(), scan_info->scan_id, "plan");
-	event.partitions = partitions->size();
+	event.partitions = partitions->size() + scan_info->UnfetchedPartitions();
 	event.partitions_read = indexes->size();
 	event.listings = listing_jobs.size();
 	event.detail = listing_jobs.empty() || !listing_jobs[0].root ? "partitions" : "root";
@@ -942,15 +952,19 @@ static void HiveScanSerialize(Serializer &serializer, const optional_ptr<const F
 	auto &list = bind_data.file_list->Cast<HiveMultiFileList>();
 	auto &info = list.ScanInfo();
 	serializer.WriteProperty(103, "location", info.root_location);
-	// by value: a copy is built from them or checks the positions below with them. Partitions are loaded lazily; the
-	// optimizer only serializes scans of statements that plan one, which load them anyway (GetFileCount, pruning).
+	// by value: a copy is built from them or checks the positions below with them. A scan of a table whose partitions
+	// are not loaded yet writes none, and its copy loads them as the scan would
 	vector<vector<string>> partitions;
 	vector<string> locations;
-	auto all = info.Partitions(list.Context());
-	auto indexes = list.PartitionIndexes();
-	for (auto index : *indexes) {
-		partitions.push_back((*all)[index].values);
-		locations.push_back((*all)[index].location);
+	auto loaded = !info.table || info.PartitionsLoaded();
+	auto indexes = make_shared_ptr<const vector<idx_t>>();
+	if (loaded) {
+		auto all = info.Partitions(list.Context());
+		indexes = list.PartitionIndexes();
+		for (auto index : *indexes) {
+			partitions.push_back((*all)[index].values);
+			locations.push_back((*all)[index].location);
+		}
 	}
 	serializer.WriteProperty(104, "partitions", partitions);
 	serializer.WriteProperty(105, "partition_locations", locations);
@@ -971,6 +985,8 @@ static void HiveScanSerialize(Serializer &serializer, const optional_ptr<const F
 	// where the table's partition list holds the partitions written above
 	serializer.WritePropertyWithDefault<vector<idx_t>>(118, "partition_indexes",
 	                                                   info.table ? *indexes : vector<idx_t>());
+	serializer.WritePropertyWithDefault<bool>(119, "partitions_loaded", loaded, true);
+	serializer.WritePropertyWithDefault<idx_t>(120, "unfetched_partitions", loaded ? info.UnfetchedPartitions() : 0);
 }
 
 //! The Hive table a deserialized scan was bound to, while the catalog holds it as the scan read it: the same location
@@ -1074,17 +1090,27 @@ static unique_ptr<FunctionData> HiveScanDeserialize(Deserializer &deserializer, 
 		throw SerializationException("Hive scan of \"%s\": %d partitions but %d partition locations", info->table_name,
 		                             partitions.size(), locations.size());
 	}
+	auto loaded = deserializer.ReadPropertyWithExplicitDefault<bool>(119, "partitions_loaded", true);
+	auto unfetched = deserializer.ReadPropertyWithDefault<idx_t>(120, "unfetched_partitions");
 	RestoreScanTable(context, *info, catalog_name, database_name, table_name);
-	auto table_partitions = FindScanPartitions(context, *info, partition_indexes, partitions, locations);
-	if (!table_partitions && !table_name.empty() && !info->partition_keys.empty()) {
+	shared_ptr<const vector<HivePartitionInfo>> table_partitions;
+	if (loaded && info->table) {
+		table_partitions = FindScanPartitions(context, *info, partition_indexes, partitions, locations);
+		if (!table_partitions) {
+			table_partitions = HiveQueryCache::Get(context)->Partitions().FindFetched(*info, partitions, locations);
+			partition_indexes.resize(partitions.size());
+			std::iota(partition_indexes.begin(), partition_indexes.end(), 0);
+		}
+	}
+	if (!table_partitions && !table_name.empty() && !info->partition_keys.empty() && (loaded || !info->table)) {
 		// rebuilt partitions would be read like the table; the optimizers that copy plans skip a copy that throws this
 		throw NotImplementedException("The scan of partitioned Hive table '%s.%s' can only be copied in the query that "
 		                              "planned it, where the storage format and columns of its partitions are known",
 		                              database_name, table_name);
 	}
 	if (table_partitions) {
-		info->SetPartitions(table_partitions);
-	} else {
+		info->SetPartitions(table_partitions, unfetched);
+	} else if (loaded) {
 		vector<HivePartitionInfo> partition_infos;
 		for (idx_t i = 0; i < partitions.size(); i++) {
 			HivePartitionInfo partition;
@@ -1600,13 +1626,37 @@ unique_ptr<MultiFileList> HiveMultiFileReader::ComplexFilterPushdown(ClientConte
 	// before its directory is listed. Such a filter is then true of every row read and is removed, as DuckDB's own
 	// hive partitioning does: kept, the optimizer would cost it a second time (a range filter keeps a fifth of the
 	// rows the pruning already narrowed down).
-	// first use of the partitions: loaded here, with the filters known
-	auto candidates = hive_list.PartitionIndexes();
-	auto partitions = info.Partitions(context);
+	// First use of the partitions: unless a cache holds them all, the filters are evaluated on the values of every
+	// partition as listed by name, and only the partitions kept are fetched
+	shared_ptr<const vector<idx_t>> candidates;
+	shared_ptr<const vector<HivePartitionInfo>> partitions;
+	bool complete = true;
+	if (info.PartitionsLoaded() || info.catalog_name.empty()) {
+		candidates = hive_list.PartitionIndexes();
+		partitions = info.Partitions(context);
+	} else {
+		partitions = HiveQueryCache::Get(context)->Partitions().Candidates(context, info, complete);
+		vector<idx_t> all(partitions->size());
+		std::iota(all.begin(), all.end(), 0);
+		candidates = make_shared_ptr<const vector<idx_t>>(std::move(all));
+	}
 	unordered_set<idx_t> pruning_filters;
 	unordered_set<idx_t> decided_filters;
 	auto kept = PartitionsToRead(context, info, *partitions, *candidates, pushdown_info.table_index, projections,
 	                             filters, pruning_filters, decided_filters);
+	if (complete && !info.PartitionsLoaded()) {
+		info.SetPartitions(partitions);
+	} else if (!complete && kept.size() == candidates->size()) {
+		// nothing pruned: all partitions in one request
+		partitions = info.Partitions(context);
+		kept.resize(partitions->size());
+		std::iota(kept.begin(), kept.end(), 0);
+	} else if (!complete) {
+		auto fetched = HiveQueryCache::Get(context)->Partitions().FetchByName(context, info, kept);
+		info.SetPartitions(std::move(fetched), partitions->size() - kept.size());
+		kept.resize(info.Partitions(context)->size());
+		std::iota(kept.begin(), kept.end(), 0);
+	}
 	AddPruningFiltersToExtraInfo(pushdown_info.extra_info, filters, pruning_filters);
 	if (!pushdown_info.extra_info.total_files.IsValid()) {
 		pushdown_info.extra_info.file_filter_expressions = vector<unique_ptr<Expression>>();
@@ -1623,7 +1673,7 @@ unique_ptr<MultiFileList> HiveMultiFileReader::ComplexFilterPushdown(ClientConte
 	// reported as files in EXPLAIN, but these are partitions: nothing has been listed yet
 	pushdown_info.extra_info.total_files = candidates->size();
 	pushdown_info.extra_info.filtered_files = kept.size();
-	if (kept.size() == candidates->size()) {
+	if (!complete || kept.size() == candidates->size()) {
 		return FileListWithPathFilters(hive_list, std::move(path_filters));
 	}
 	auto result = make_uniq<HiveMultiFileList>(context, scan_info, std::move(kept));

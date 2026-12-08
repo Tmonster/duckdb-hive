@@ -18,6 +18,8 @@ struct HiveTableEntry {
 	annotated_mutex lock;
 	//! Null until a scan of a partitioned table first needs them (HivePartitionCache)
 	shared_ptr<const vector<HivePartitionInfo>> partitions DUCKDB_GUARDED_BY(lock);
+	//! Null until a scan first prunes the table's partitions before a cache holds them all
+	shared_ptr<HivePartitionsByName> by_name DUCKDB_GUARDED_BY(lock);
 };
 
 //! The sample of a table, measured once per query for every scan of the table

@@ -96,6 +96,16 @@ void HiveTransaction::UndoHiveWrite(ClientContext &context) {
 	write->Undo(context, hive_catalog);
 }
 
+shared_ptr<HivePartitionsByName> HiveTransactionCache::GetPartitionsByName(const string &database_name,
+                                                                           const string &table_name) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	auto &entry = partitions_by_name[StringUtil::Lower(TableCacheKey(database_name, table_name))];
+	if (!entry) {
+		entry = make_shared_ptr<HivePartitionsByName>();
+	}
+	return entry;
+}
+
 idx_t HiveTransactionCache::NextId() {
 	static atomic<idx_t> next_id {0};
 	return ++next_id;

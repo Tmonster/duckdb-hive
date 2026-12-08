@@ -19,6 +19,8 @@ bool LocationsOverlap(const string &a, const string &b);
 //! The hive directory of a partition relative to its table: <key>=<value>/..., escaped, with a metastore value of
 //! __HIVE_DEFAULT_PARTITION__ (NULL) kept as is
 Path HivePartitionDirectory(const vector<string> &keys, const vector<string> &values);
+//! The key and value of a '<key>=<value>' component of a partition directory or name, unescaped; false without '='
+bool ParseHivePartitionComponent(const string &component, string &key, string &value);
 //! The size the listing reported for a file, when it reported one. S3 and the local filesystem both carry it, so the
 //! bytes of a table are known from the listing alone, without opening anything
 optional_idx ListedFileSize(const OpenFileInfo &file);

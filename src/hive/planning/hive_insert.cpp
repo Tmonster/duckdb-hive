@@ -844,13 +844,13 @@ SinkFinalizeType HiveInsert::Finalize(Pipeline &pipeline, Event &event, ClientCo
 		}
 		auto first = components.size() - keys.size();
 		for (idx_t i = 0; i < keys.size(); i++) {
-			auto &component = components[first + i];
-			auto equals = component.find('=');
-			if (equals == string::npos ||
-			    !StringUtil::CIEquals(HivePartitioning::Unescape(component.substr(0, equals)), keys[i].name)) {
+			string key;
+			string value;
+			if (!ParseHivePartitionComponent(components[first + i], key, value) ||
+			    !StringUtil::CIEquals(key, keys[i].name)) {
 				throw InternalException("Written file '%s' has no value for partition key '%s'", file, keys[i].name);
 			}
-			partition.values.push_back(HivePartitioning::Unescape(component.substr(equals + 1)));
+			partition.values.push_back(std::move(value));
 		}
 		partitions.emplace(directory, std::move(partition));
 	}

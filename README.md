@@ -40,6 +40,12 @@ the rollback of a failed write). The same rules apply here, with `hive_*` in pla
   instance of its own, so attach it as a Hive catalog or as a plain DuckDB database, not both at once. Locations may be
   local paths: the directories of a table are created as it is written.
 
+A scan whose filter prunes on the partition keys lists the table's partition names (`get_partition_names`), evaluates
+the filter on their values and fetches only the partitions it keeps (`get_partitions_by_names`, 300 per request,
+`hive_partition_load_parallelism` requests at a time over Thrift). A scan without such a filter, `hive_partitions` and
+the partition DDL fetch all partitions in one request; the partitions of several tables a statement reads unfiltered
+are fetched concurrently. What a transaction fetched is reused by its later statements.
+
 ## Functions
 
 | function | |

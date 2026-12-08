@@ -52,9 +52,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    LogicalType::BOOLEAN, Value::BOOLEAN(false));
 
 	config.AddExtensionOption("hive_partition_load_parallelism",
-	                          "The number of partitioned Hive tables a statement scans whose partitions are loaded "
-	                          "concurrently, when the first of its scans needs partitions. 1 loads each table's "
-	                          "partitions on its own, when its scan first needs them. Default 8.",
+	                          "The number of metastore requests for partitions that run concurrently: the "
+	                          "partitioned Hive tables a statement scans unfiltered, loaded when the first of its "
+	                          "scans needs all partitions, and the requests of a scan fetching partitions by name. 1 "
+	                          "loads each table's partitions on its own, one request at a time. Default 8.",
 	                          LogicalType::UBIGINT, Value::UBIGINT(8));
 	config.AddExtensionOption(
 	    "hive_partition_load_cooldown",
