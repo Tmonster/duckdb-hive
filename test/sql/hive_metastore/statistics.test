@@ -1,0 +1,152 @@
+# name: test/sql/hive_metastore/statistics.test
+# description: The row count the metastore records for a table is the scan's estimate when a writer vouches for it, a
+# group: [hive_metastore]
+
+# write withdraws it, and otherwise the files are sampled
+
+require parquet
+
+require json
+
+require hive
+
+require-env HIVE_METASTORE_URI
+
+require-env HIVE_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.hms_stats CASCADE;
+
+statement ok
+CREATE SCHEMA hms.hms_stats;
+
+statement ok
+CREATE TABLE hms.hms_stats.t WITH (format = 'csv') AS SELECT range AS id, range % 10 AS k FROM range(1000);
+
+statement ok
+CALL enable_logging('HiveScan');
+
+# no statistics: the sampled file
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.hms_stats.t;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"1000".*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HiveScan') WHERE event = 'sample';
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Trino writes numRows with STATS_GENERATED_VIA_STATS_TASK (the Thrift metastore drops a COLUMN_STATS_ACCURATE that
+# alter_table sets)
+statement ok
+ALTER TABLE hms.hms_stats.t SET ("numRows" = '123456', "STATS_GENERATED_VIA_STATS_TASK" = 'true');
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.hms_stats.t;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"123456".*
+
+# nothing is listed or opened for the estimate
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HiveScan') WHERE event = 'sample';
+----
+0
+
+statement ok
+SET hive_use_metastore_statistics = false;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.hms_stats.t;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"1000".*
+
+statement ok
+RESET hive_use_metastore_statistics;
+
+# numRows nobody vouches for
+statement ok
+ALTER TABLE hms.hms_stats.t RESET ("STATS_GENERATED_VIA_STATS_TASK");
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.hms_stats.t;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"1000".*
+
+# unknown, not a count, or none in files of some size
+foreach rows -1 abc 12x 0
+
+statement ok
+ALTER TABLE hms.hms_stats.t SET ("numRows" = '{rows}', "totalSize" = '5890', "STATS_GENERATED_VIA_STATS_TASK" = 'true');
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.hms_stats.t;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"1000".*
+
+endloop
+
+# an INSERT withdraws the statistics it makes stale
+statement ok
+ALTER TABLE hms.hms_stats.t SET ("numRows" = '123456', "rawDataSize" = '1', "STATS_GENERATED_VIA_STATS_TASK" = 'true');
+
+statement ok
+INSERT INTO hms.hms_stats.t VALUES (1000, 0);
+
+query III
+SELECT map_contains(parameters, 'numRows'), map_contains(parameters, 'rawDataSize'),
+    map_contains(parameters, 'STATS_GENERATED_VIA_STATS_TASK')
+FROM hive_get_table_response('hms.hms_stats.t');
+----
+false	false	false
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.hms_stats.t;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"1001".*
+
+query I
+SELECT count(*) FROM hms.hms_stats.t;
+----
+1001
+
+# small parquet tables: the footers of their files are exact
+statement ok
+CREATE TABLE hms.hms_stats.small AS SELECT range AS id FROM range(10);
+
+statement ok
+ALTER TABLE hms.hms_stats.small SET ("numRows" = '123456', "STATS_GENERATED_VIA_STATS_TASK" = 'true');
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.hms_stats.small;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"10".*
+
+statement ok
+SET hive_footer_statistics_max_files = 0;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.hms_stats.small;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"123456".*
+
+statement ok
+RESET hive_footer_statistics_max_files;
+
+# moving a table withdraws them too
+statement ok
+CALL hive_set_table_location('hms.hms_stats.small', '{HIVE_WAREHOUSE}/hms_stats/small_moved');
+
+query I
+SELECT map_contains(parameters, 'numRows') FROM hive_get_table_response('hms.hms_stats.small');
+----
+false
+
+statement ok
+DROP SCHEMA hms.hms_stats CASCADE;

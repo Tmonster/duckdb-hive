@@ -52,3 +52,17 @@ INSERT INTO events PARTITION (yr) VALUES (1, 'e1', 2023), (2, 'e2', 2024), (3, '
 CREATE EXTERNAL TABLE external_rows (id INT, name STRING) STORED AS PARQUET
 LOCATION 'file:///tmp/duckdb-hive-interop-warehouse/external_rows';
 INSERT INTO external_rows VALUES (1, 'ext1'), (2, 'ext2');
+
+-- the statistics ANALYZE TABLE computes: numRows and COLUMN_STATS_ACCURATE in the parameters, and column statistics,
+-- of a partition key value Hive escapes in partition names too
+CREATE TABLE analyzed (id INT, name STRING, amount DOUBLE, flag BOOLEAN) STORED AS PARQUET;
+INSERT INTO analyzed VALUES (1, 'a', 1.5, true), (2, 'b', 2.5, false), (3, 'a', NULL, true), (4, 'c', 4.5, true),
+	(5, 'a', 5.5, NULL), (6, 'b', 6.5, false);
+ANALYZE TABLE analyzed COMPUTE STATISTICS;
+ANALYZE TABLE analyzed COMPUTE STATISTICS FOR COLUMNS;
+
+CREATE TABLE analyzed_parts (id INT, name STRING) PARTITIONED BY (ts STRING) STORED AS PARQUET;
+INSERT INTO analyzed_parts PARTITION (ts) VALUES (1, 'a', '2024-01-01 10:00'), (2, 'b', '2024-01-01 10:00'),
+	(3, 'a', '2024/01/02'), (4, 'c', '2024/01/02'), (5, 'a', '2024/01/02');
+ANALYZE TABLE analyzed_parts PARTITION (ts) COMPUTE STATISTICS;
+ANALYZE TABLE analyzed_parts PARTITION (ts) COMPUTE STATISTICS FOR COLUMNS;

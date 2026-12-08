@@ -15,6 +15,7 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "hive/metastore/hive_metastore.hpp"
 #include "hive/catalog/hive_catalog.hpp"
+#include "hive/catalog/hive_table.hpp"
 #include "hive/core/hive_log_types.hpp"
 #include "hive/core/hive_types.hpp"
 #include "hive/planning/hive_multi_file_reader.hpp"
@@ -378,6 +379,118 @@ unique_ptr<MultiFileBindData> HiveScanInfo::FooterStatisticsBindData(ClientConte
 	return result;
 }
 
+//===--------------------------------------------------------------------===//
+// Metastore statistics
+//===--------------------------------------------------------------------===//
+static bool UseMetastoreStatistics(ClientContext &context, const HiveScanInfo &info) {
+	Value enabled;
+	return info.table && (!context.TryGetCurrentSetting("hive_use_metastore_statistics", enabled) || enabled.IsNull() ||
+	                      BooleanValue::Get(enabled));
+}
+
+//! The rows the metastore records for what the scan reads: the table's, or the sum over the partitions read, with
+//! those that record none at the average of those that do
+static optional_idx MetastoreRowCount(ClientContext &context, const HiveMultiFileList &hive_list) {
+	auto &info = hive_list.ScanInfo();
+	if (!UseMetastoreStatistics(context, info)) {
+		return optional_idx();
+	}
+	if (info.partition_keys.empty()) {
+		return info.statistics.row_count;
+	}
+	auto partitions = info.Partitions(context);
+	auto partition_indexes = hive_list.PartitionIndexes();
+	idx_t rows = 0;
+	idx_t counted = 0;
+	for (auto partition_index : *partition_indexes) {
+		auto &row_count = (*partitions)[partition_index].statistics.row_count;
+		if (row_count.IsValid()) {
+			rows += row_count.GetIndex();
+			counted++;
+		}
+	}
+	if (counted == 0) {
+		return optional_idx();
+	}
+	auto uncounted = static_cast<double>(partition_indexes->size() - counted);
+	return rows + static_cast<idx_t>(uncounted * static_cast<double>(rows) / static_cast<double>(counted) + 0.5);
+}
+
+//! The distinct counts the metastore records for the data columns the scan reads, fetched by the first scan of the
+//! table (and its partitions read) to ask in this query. Null when there are none to ask for
+static shared_ptr<const case_insensitive_map_t<idx_t>> MetastoreDistinctCounts(ClientContext &context,
+                                                                               const HiveMultiFileList &hive_list) {
+	auto &info = hive_list.ScanInfo();
+	if (!UseMetastoreStatistics(context, info)) {
+		return nullptr;
+	}
+	auto &table = info.table->Cast<HiveTable>().table_info;
+	vector<string> columns;
+	for (idx_t i = 0; i + info.partition_keys.size() < info.names.size(); i++) {
+		// the metastore keeps no statistics of nested columns
+		if (!info.types[i].IsNested()) {
+			columns.push_back(info.names[i].GetIdentifierName());
+		}
+	}
+	vector<idx_t> partition_indexes;
+	shared_ptr<const vector<HivePartitionInfo>> partitions;
+	if (info.partition_keys.empty()) {
+		if (!info.statistics.column_statistics) {
+			return nullptr;
+		}
+		columns = HiveBasicStatistics::AccurateColumns(table.parameters, columns);
+	} else {
+		partitions = info.Partitions(context);
+		partition_indexes = *hive_list.PartitionIndexes();
+		// aggregated only over partitions that all claim statistics
+		for (auto partition_index : partition_indexes) {
+			if (!(*partitions)[partition_index].statistics.column_statistics) {
+				return nullptr;
+			}
+		}
+		if (partition_indexes.empty()) {
+			return nullptr;
+		}
+	}
+	if (columns.empty()) {
+		return nullptr;
+	}
+	auto entry = HiveQueryCache::Get(context)->GetDistinctCounts(info.CacheKey());
+	annotated_lock_guard<annotated_mutex> guard(entry->lock);
+	for (auto &fetched : entry->fetched) {
+		if (fetched.first == partition_indexes) {
+			return fetched.second;
+		}
+	}
+	HiveScanEvent event(info.Describe(), info.scan_id, "distinct_counts");
+	vector<vector<string>> partition_values;
+	if (partitions) {
+		for (auto partition_index : partition_indexes) {
+			partition_values.push_back((*partitions)[partition_index].values);
+		}
+		event.partitions_read = partition_values.size();
+	}
+	case_insensitive_map_t<idx_t> counts;
+	try {
+		counts = info.table->catalog.Cast<HiveCatalog>().Metastore().GetDistinctCounts(context, table, columns,
+		                                                                               partition_values);
+	} catch (std::exception &ex) {
+		// costing must not fail a query
+		ErrorData error(ex);
+		if (error.Type() == ExceptionType::INTERRUPT) {
+			throw;
+		}
+		DUCKDB_LOG_WARNING(context, "Could not fetch the column statistics of Hive table '%s': %s", info.Describe(),
+		                   error.RawMessage());
+	}
+	event.detail = StringUtil::Format("%llu of %llu columns", counts.size(), columns.size());
+	event.Finish();
+	DUCKDB_LOG(context, HiveScanLogType, event);
+	auto result = make_shared_ptr<const case_insensitive_map_t<idx_t>>(std::move(counts));
+	entry->fetched.emplace_back(std::move(partition_indexes), result);
+	return result;
+}
+
 //! Cardinality of a Hive scan: the files listed for the table, measured once per query, scaled to the partitions
 //! this scan reads. Replaces a constant: without it a 40-row dimension table and a 200,000-row fact table cost the
 //! same, and csv and json are estimated at one row.
@@ -396,6 +509,10 @@ unique_ptr<NodeStatistics> HiveScanCardinality(ClientContext &context, const Fun
 			// the row counts of the footers of every file
 			return info.format_cardinality(context, footer_data.get());
 		}
+	}
+	auto metastore_rows = MetastoreRowCount(context, hive_list);
+	if (metastore_rows.IsValid()) {
+		return make_uniq<NodeStatistics>(metastore_rows.GetIndex());
 	}
 	auto sample_ptr = SampleTable(context, bind_data, hive_list);
 	auto &sample = *sample_ptr;
@@ -463,6 +580,47 @@ unique_ptr<NodeStatistics> HiveScanCardinality(ClientContext &context, const Fun
 //===--------------------------------------------------------------------===//
 // Partition column statistics
 //===--------------------------------------------------------------------===//
+//! A data column, a struct field or a virtual column: the format merges the footers of every file, and the metastore
+//! adds the distinct count of a data column
+static unique_ptr<BaseStatistics> DataColumnStatistics(ClientContext &context, TableFunctionGetStatisticsInput &input) {
+	auto &bind_data = input.bind_data->Cast<MultiFileBindData>();
+	auto &hive_list = bind_data.file_list->Cast<HiveMultiFileList>();
+	auto &info = hive_list.ScanInfo();
+	unique_ptr<BaseStatistics> result;
+	if (info.format_statistics) {
+		auto footer_data = info.FooterStatisticsBindData(context, bind_data);
+		if (footer_data) {
+			TableFunctionGetStatisticsInput footer_input(footer_data.get(), input.column_index);
+			result = info.format_statistics(context, footer_input);
+		} else {
+			result = info.format_statistics(context, input);
+		}
+	}
+	if (!input.column_index.HasPrimaryIndex() || input.column_index.HasChildren() ||
+	    input.column_index.GetPrimaryIndex() >= bind_data.columns.size() ||
+	    (result && result->GetDistinctCount() > 0)) {
+		return result;
+	}
+	auto &column = bind_data.columns[input.column_index.GetPrimaryIndex()];
+	if (column.type.IsNested()) {
+		return result;
+	}
+	auto counts = MetastoreDistinctCounts(context, hive_list);
+	if (!counts) {
+		return result;
+	}
+	auto count = counts->find(column.name.GetIdentifierName());
+	if (count == counts->end()) {
+		return result;
+	}
+	// only the distinct count: the optimizer relies on bounds and NULLs, which the metastore does not guarantee
+	if (!result) {
+		result = BaseStatistics::CreateUnknown(column.type).ToUnique();
+	}
+	result->SetDistinctCount(count->second);
+	return result;
+}
+
 //! Statistics for a partition column, from the values of the partitions the scan will read. We get the
 //! complete set of values the column takes and can derive min/max, the distinct count and has-null.
 //! Columns that are not partition keys are left to the format's own function.
@@ -480,16 +638,7 @@ unique_ptr<BaseStatistics> HivePartitionStatistics(ClientContext &context, Table
 		}
 	}
 	if (key_index == DConstants::INVALID_INDEX) {
-		// a data column, a struct field or a virtual column: the format merges the footers of every file
-		if (!info.format_statistics) {
-			return nullptr;
-		}
-		auto footer_data = info.FooterStatisticsBindData(context, bind_data);
-		if (!footer_data) {
-			return info.format_statistics(context, input);
-		}
-		TableFunctionGetStatisticsInput footer_input(footer_data.get(), input.column_index);
-		return info.format_statistics(context, footer_input);
+		return DataColumnStatistics(context, input);
 	}
 	// off by default: key statistics can cost a join on the key its run-time partition pruning
 	Value enabled;

@@ -108,6 +108,13 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                          "the partitions a scan reads. Default false, as for read_parquet with hive partitioning.",
 	                          LogicalType::BOOLEAN, Value::BOOLEAN(false));
 
+	config.AddExtensionOption("hive_use_metastore_statistics",
+	                          "Plan with the row counts and distinct counts the metastore records for Hive tables and "
+	                          "partitions when their writer vouches for them (COLUMN_STATS_ACCURATE). False samples "
+	                          "the files instead, e.g. when files were added without updating the metastore. Default "
+	                          "true.",
+	                          LogicalType::BOOLEAN, Value::BOOLEAN(true));
+
 	config.AddExtensionOption("hive_partition_listing_threshold",
 	                          "When set, a scan reading at least this many partitions below the table location lists "
 	                          "the location once (recursively) instead of one listing per partition. Unset (default), "

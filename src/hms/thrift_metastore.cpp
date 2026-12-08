@@ -75,6 +75,29 @@ constexpr int16_t SD = 6;
 constexpr int16_t PARAMETERS = 7;
 } // namespace partition
 
+namespace stats_request {
+constexpr int16_t DB_NAME = 1;
+constexpr int16_t TBL_NAME = 2;
+constexpr int16_t COL_NAMES = 3;
+//! PartitionsStatsRequest only
+constexpr int16_t PART_NAMES = 4;
+//! Hive 4: TableStatsRequest 6, PartitionsStatsRequest 7
+constexpr int16_t TABLE_ENGINE = 6;
+constexpr int16_t PARTITIONS_ENGINE = 7;
+} // namespace stats_request
+
+namespace column_statistics {
+constexpr int16_t COL_NAME = 1;
+constexpr int16_t STATS_DATA = 3;
+//! The members of the ColumnStatisticsData union
+constexpr int16_t BOOLEAN_STATS = 1;
+constexpr int16_t BINARY_STATS = 5;
+//! numTrues / numFalses of BooleanColumnStatsData, numDVs of the others
+constexpr int16_t NUM_TRUES = 1;
+constexpr int16_t NUM_FALSES = 2;
+constexpr int16_t NUM_DVS = 4;
+} // namespace column_statistics
+
 namespace add_partitions_request {
 constexpr int16_t DB_NAME = 1;
 constexpr int16_t TBL_NAME = 2;
@@ -205,6 +228,7 @@ HivePartitionDetails PartitionFromThrift(const ThriftValue &value) {
 	result.serde_parameters = serde.GetStringMap(serde_info::PARAMETERS);
 	result.partition_columns = ThriftColumns(sd.Field(storage_descriptor::COLS));
 	result.parameters = value.GetStringMap(partition::PARAMETERS);
+	result.statistics = HiveBasicStatistics::FromParameters(result.parameters);
 	result.fetched = make_shared_ptr<const ThriftFetchedPartition>(value);
 	return result;
 }
@@ -281,6 +305,74 @@ const ThriftValue &FetchedPartition(const HivePartitionDetails &partition) {
 		                        StringUtil::Join(partition.values, ", "));
 	}
 	return fetched->raw;
+}
+
+//! Hive's FileUtils.escapePathName
+string EscapePartitionName(const string &name) {
+	if (name.empty()) {
+		return "__HIVE_DEFAULT_PARTITION__";
+	}
+	static constexpr const char *HEX_DIGIT = "0123456789ABCDEF";
+	string result;
+	for (auto c : name) {
+		auto byte = static_cast<uint8_t>(c);
+		if (byte < 0x20 || byte == 0x7F || strchr("\"#%'*/:=?\\{[]^", c)) {
+			result += '%';
+			result += HEX_DIGIT[byte >> 4];
+			result += HEX_DIGIT[byte & 15];
+		} else {
+			result += c;
+		}
+	}
+	return result;
+}
+
+//! The name the metastore keys a partition by: <key>=<value>/..., as Hive's FileUtils.makePartName
+string PartitionName(const HiveTableInfo &table, const vector<string> &values) {
+	if (values.size() != table.partition_keys.size()) {
+		throw InvalidInputException("Partition [%s] of Hive table '%s.%s' has %llu values, the table has %llu "
+		                            "partition keys",
+		                            StringUtil::Join(values, ", "), table.schema_name, table.name, values.size(),
+		                            table.partition_keys.size());
+	}
+	string result;
+	for (idx_t i = 0; i < values.size(); i++) {
+		if (i > 0) {
+			result += '/';
+		}
+		result +=
+		    EscapePartitionName(StringUtil::Lower(table.partition_keys[i].name)) + "=" + EscapePartitionName(values[i]);
+	}
+	return result;
+}
+
+ThriftValue PartitionNames(const HiveTableInfo &table, const vector<vector<string>> &partitions) {
+	auto result = ThriftValue::List(ThriftType::STRING);
+	for (auto &values : partitions) {
+		result.elements.push_back(ThriftValue::String(PartitionName(table, values)));
+	}
+	return result;
+}
+
+//! The distinct values a ColumnStatisticsData records, invalid when it records none
+optional_idx DistinctCount(const ThriftValue &data) {
+	for (auto &member : data.fields) {
+		auto &stats = member.second;
+		switch (member.first) {
+		case column_statistics::BOOLEAN_STATS: {
+			auto count = idx_t(stats.GetInteger(column_statistics::NUM_TRUES) > 0) +
+			             idx_t(stats.GetInteger(column_statistics::NUM_FALSES) > 0);
+			return count > 0 ? optional_idx(count) : optional_idx();
+		}
+		case column_statistics::BINARY_STATS:
+			return optional_idx();
+		default: {
+			auto count = stats.GetInteger(column_statistics::NUM_DVS);
+			return count > 0 ? optional_idx(static_cast<idx_t>(count)) : optional_idx();
+		}
+		}
+	}
+	return optional_idx();
 }
 
 ThriftValue DatabaseArguments(const string &database_name) {
@@ -705,6 +797,9 @@ void ThriftMetastore::SetTableLocation(ClientContext &context, const HiveTableIn
 	AlterTable(bound, [&](ThriftValue &table) {
 		auto &sd = table.fields[table::SD];
 		sd.SetField(storage_descriptor::LOCATION, ThriftValue::String(location));
+		auto parameters = table.GetStringMap(table::PARAMETERS);
+		HiveBasicStatistics::Withdraw(parameters);
+		table.SetField(table::PARAMETERS, ThriftValue::StringMap(parameters));
 	});
 }
 
@@ -781,6 +876,92 @@ vector<HivePartitionInfo> ThriftMetastore::GetPartitions(ClientContext &context,
 	vector<HivePartitionInfo> result;
 	for (auto &element : reply.success.elements) {
 		result.push_back(PartitionFromThrift(element));
+	}
+	return result;
+}
+
+void ThriftMetastore::WithdrawPartitionStatistics(ClientContext &context, const HiveTableInfo &table,
+                                                  const vector<vector<string>> &partitions) {
+	if (partitions.empty()) {
+		return;
+	}
+	MetastoreWrite write(context, catalog, "alter_partitions");
+	auto arguments = TableArguments(table.schema_name, table.name);
+	arguments.SetField(3, PartitionNames(table, partitions));
+	auto reply = Call("get_partitions_by_names", arguments);
+	if (reply.Failed()) {
+		Throw(StringUtil::Format("get_partitions_by_names '%s.%s'", table.schema_name, table.name), reply);
+	}
+	auto altered = ThriftValue::List(ThriftType::STRUCT);
+	for (auto &element : reply.success.elements) {
+		auto parameters = element.GetStringMap(partition::PARAMETERS);
+		HiveBasicStatistics::Withdraw(parameters);
+		auto value = element;
+		value.SetField(partition::PARAMETERS, ThriftValue::StringMap(parameters));
+		altered.elements.push_back(std::move(value));
+	}
+	if (altered.elements.empty()) {
+		return;
+	}
+	auto alter_arguments = TableArguments(table.schema_name, table.name);
+	alter_arguments.SetField(3, std::move(altered));
+	reply = Call("alter_partitions", alter_arguments);
+	if (reply.Failed()) {
+		Throw(StringUtil::Format("alter_partitions '%s.%s'", table.schema_name, table.name), reply);
+	}
+}
+
+case_insensitive_map_t<idx_t> ThriftMetastore::GetDistinctCounts(ClientContext &context, const HiveTableInfo &table,
+                                                                 const vector<string> &columns,
+                                                                 const vector<vector<string>> &partitions) {
+	auto partitioned = !table.partition_keys.empty();
+	auto request = ThriftValue::Struct();
+	request.SetField(stats_request::DB_NAME, ThriftValue::String(ThriftName(table.schema_name)));
+	request.SetField(stats_request::TBL_NAME, ThriftValue::String(ThriftName(table.name)));
+	vector<string> column_names;
+	for (auto &column : columns) {
+		column_names.push_back(ThriftName(column));
+	}
+	request.SetField(stats_request::COL_NAMES, ThriftValue::StringList(column_names));
+	if (partitioned) {
+		request.SetField(stats_request::PART_NAMES, PartitionNames(table, partitions));
+		request.SetField(stats_request::PARTITIONS_ENGINE, ThriftValue::String("hive"));
+	} else {
+		request.SetField(stats_request::TABLE_ENGINE, ThriftValue::String("hive"));
+	}
+	auto arguments = ThriftArguments();
+	arguments.SetField(1, std::move(request));
+	string method = partitioned ? "get_aggr_stats_for" : "get_table_statistics_req";
+	ThriftReply reply;
+	try {
+		reply = Call(method, arguments);
+	} catch (ThriftApplicationException &ex) {
+		if (ex.type != ThriftApplicationException::UNKNOWN_METHOD) {
+			throw;
+		}
+		return {};
+	}
+	// throws (1: NoSuchObjectException o1, 2: MetaException o2)
+	if (reply.exception_id == 1) {
+		return {};
+	}
+	if (reply.Failed()) {
+		Throw(StringUtil::Format("%s '%s.%s'", method, table.schema_name, table.name), reply);
+	}
+	// TableStatsResult: 1: tableStats, 2: isStatsCompliant; AggrStats: 1: colStats, 2: partsFound, 3: isStatsCompliant
+	auto &stats = reply.success;
+	if (!stats.GetBool(partitioned ? 3 : 2, true)) {
+		return {};
+	}
+	if (partitioned && stats.GetInteger(2) != static_cast<int64_t>(partitions.size())) {
+		return {};
+	}
+	case_insensitive_map_t<idx_t> result;
+	for (auto &column : stats.Field(1).elements) {
+		auto count = DistinctCount(column.Field(column_statistics::STATS_DATA));
+		if (count.IsValid()) {
+			result[column.GetString(column_statistics::COL_NAME)] = count.GetIndex();
+		}
 	}
 	return result;
 }
@@ -908,6 +1089,9 @@ void ThriftMetastore::SetPartitionLocation(ClientContext &context, const string 
 	MetastoreWrite write(context, catalog, "alter_partition");
 	auto value = FetchedPartition(partition);
 	value.fields[partition::SD].SetField(storage_descriptor::LOCATION, ThriftValue::String(location));
+	auto parameters = value.GetStringMap(partition::PARAMETERS);
+	HiveBasicStatistics::Withdraw(parameters);
+	value.SetField(partition::PARAMETERS, ThriftValue::StringMap(parameters));
 	auto arguments = TableArguments(database_name, table_name);
 	arguments.SetField(3, std::move(value));
 	auto reply = Call("alter_partition", arguments);

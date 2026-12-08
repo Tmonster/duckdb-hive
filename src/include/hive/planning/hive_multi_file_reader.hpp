@@ -38,6 +38,8 @@ struct HiveScanInfo : public TableFunctionInfo {
 	HiveJSONOptions json_options;
 	//! The partition keys, in order
 	vector<string> partition_keys;
+	//! What the table's parameters say about its statistics; none for a hive_scan
+	HiveBasicStatistics statistics;
 	//! When set, the name of the secret every listed file is opened with, instead of the one that matches its path
 	string file_secret;
 	//! Numbers the scans of a query (HiveQueryCache::NextScanId), so the HiveScan log can tell them apart

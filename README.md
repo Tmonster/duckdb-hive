@@ -55,6 +55,31 @@ the rollback of a failed write). The same rules apply here, with `hive_*` in pla
 | `hive_get_table_response`, `hive_get_database_response`, `hive_get_partition_response` | the metastore's objects, as columns and as VARIANT |
 | `hive_scan('s3://root', schema := {...}, partitions := [...])` | a Hive table without a catalog |
 
+## Statistics
+
+The optimizer gets a scan's row count and its columns' distinct counts from the metastore when a writer vouches for
+them, and otherwise samples the files as before (one directory listed and one file opened per table and query, logged as
+the `sample` event of `HiveScan`). Small unpartitioned parquet tables keep the exact counts of their files' footers
+(`hive_footer_statistics_max_files`).
+
+- **Row counts**: `numRows` of the table, or the sum over the partitions a scan reads after pruning, those without one
+  at the average of those with. Trusted when `COLUMN_STATS_ACCURATE` says `BASIC_STATS` is true (Hive, or `true` as
+  Hive before 2.1 wrote it) or, without `COLUMN_STATS_ACCURATE`, with `STATS_GENERATED_VIA_STATS_TASK` set (Trino).
+  `numRows` alone (Hive leaves it when it withdraws the flag), `-1`, a value that is not a count and `0` with a
+  non-zero `totalSize` are not; Spark's `spark.sql.statistics.*` are not read. Nothing is listed for the estimate.
+- **Distinct counts**: from `get_table_statistics_req`, or `get_aggr_stats_for` over the partitions a scan reads (all
+  of which must claim column statistics, and all of which the metastore must find), for the data columns
+  `COLUMN_STATS_ACCURATE` marks accurate: one call per table and query (logged as `distinct_counts`), none when nothing
+  claims column statistics. Only the distinct count is used: the optimizer relies on min/max and NULL counts to remove
+  filters, which statistics the metastore does not guarantee could make return wrong rows. A metastore without the
+  methods, or one that fails the call, leaves the estimate to the files. The DuckDB-file metastore records none.
+- **Writes**: an INSERT, `hive_set_table_location` and `hive_set_partition_location` remove `COLUMN_STATS_ACCURATE`,
+  `STATS_GENERATED_VIA_STATS_TASK`, `numRows`, `rawDataSize`, `numFiles` and `totalSize` from the table and from each
+  existing partition they change that claims statistics, as Hive does when it can not update them (a Hive Metastore
+  then recomputes `numFiles` and `totalSize`). Partitions an INSERT adds get none.
+
+`SET hive_use_metastore_statistics = false` ignores them, e.g. when files are added without the metastore knowing.
+
 ## Building
 
 ```sh

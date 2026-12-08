@@ -93,6 +93,12 @@ public:
 	                       const HivePartitionDetails &partition, const vector<string> &new_values) override;
 	vector<HivePartitionInfo> GetPartitions(ClientContext &context, const string &database_name,
 	                                        const string &table_name) override;
+	void WithdrawPartitionStatistics(ClientContext &context, const HiveTableInfo &table,
+	                                 const vector<vector<string>> &partitions) override;
+	//! get_table_statistics_req, or get_aggr_stats_for over the partitions
+	case_insensitive_map_t<idx_t> GetDistinctCounts(ClientContext &context, const HiveTableInfo &table,
+	                                                const vector<string> &columns,
+	                                                const vector<vector<string>> &partitions) override;
 	vector<HivePartitionInput> BatchCreatePartitions(ClientContext &context, const HiveTableInfo &table,
 	                                                 const vector<HivePartitionInput> &partitions) override;
 

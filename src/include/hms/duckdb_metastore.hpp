@@ -84,6 +84,8 @@ public:
 	                       const HivePartitionDetails &partition, const vector<string> &new_values) override;
 	vector<HivePartitionInfo> GetPartitions(ClientContext &context, const string &database_name,
 	                                        const string &table_name) override;
+	void WithdrawPartitionStatistics(ClientContext &context, const HiveTableInfo &table,
+	                                 const vector<vector<string>> &partitions) override;
 	vector<HivePartitionInput> BatchCreatePartitions(ClientContext &context, const HiveTableInfo &table,
 	                                                 const vector<HivePartitionInput> &partitions) override;
 
