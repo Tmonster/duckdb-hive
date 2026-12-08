@@ -125,6 +125,11 @@ Postgres JDBC driver, which the Hive image lacks). The files live on the local f
 - `benchmark/tpch/sf10`, `benchmark/tpcds/sf10`: TPC-H and TPC-DS at SF10, DuckDB's queries and answers. The fact tables
   are partitioned per day on their date column (`l_shipdate`, `o_orderdate`, `ss_sold_date_sk`, ...: about 2500
   partitions for TPC-H's, 1800 for TPC-DS's), the dimension tables are unpartitioned.
+- `benchmark/tpch/sf10_statistics`: the same TPC-H queries over the same files, registered by the load in a metastore
+  kept in a DuckDB file (`bench_tpch_sf10_statistics.duckdb` in the warehouse) with the row counts Hive's `ANALYZE
+  TABLE` records: `numRows` and `COLUMN_STATS_ACCURATE` of every partition and unpartitioned table, which DuckDB can not
+  set in a Hive Metastore. Their estimates come from the metastore instead of a sample of the files. There are no
+  column statistics (distinct counts), which only a Hive Metastore returns.
 - `benchmark/many_partitions/10k`, `100k`: a table with 10k or 100k partitions of one tiny file each; point, range,
   IN-list, join-filter and full scans, and `hive_partitions`. The data is tiny, so these time the metadata.
 
