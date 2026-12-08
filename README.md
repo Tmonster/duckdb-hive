@@ -104,9 +104,12 @@ Postgres JDBC driver, which the Hive image lacks). The files live on the local f
 
 - `benchmark/tpch/sf10`, `benchmark/tpcds/sf10`: TPC-H and TPC-DS at SF10, DuckDB's queries and answers. The fact tables
   are partitioned per day on their date column (`l_shipdate`, `o_orderdate`, `ss_sold_date_sk`, ...: about 2500
-  partitions for TPC-H's, 1800 for TPC-DS's), the dimension tables are unpartitioned.
+  partitions for TPC-H's, 1800 for TPC-DS's), the dimension tables are unpartitioned. TPC-H's date filters prune at
+  plan time (the partitions kept are fetched by name); TPC-DS's prune through join filters at run time, so its queries
+  over several fact tables (up to six) time the concurrent load of all their partitions.
 - `benchmark/many_partitions/10k`, `100k`: a table with 10k or 100k partitions of one tiny file each; point, range,
-  IN-list, join-filter and full scans, and `hive_partitions`. The data is tiny, so these time the metadata.
+  IN-list, join-filter and full scans, a range keeping 3000 partitions (`wide_range`: 10 requests by name), and
+  `hive_partitions`. The data is tiny, so these time the metadata.
 
 The first run of a suite generates the data and writes the tables (several minutes at SF10); later runs reuse them.
 Build with `BUILD_BENCHMARK=1` and without assertions (the TPC-DS load trips one of DuckDB's), then:
