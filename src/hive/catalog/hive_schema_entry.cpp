@@ -1012,7 +1012,7 @@ HiveTable &HiveSchemaEntry::RefreshTable(ClientContext &context, const string &t
 
 const HiveTableInfo &HiveSchemaEntry::DefinitionForWrite(ClientContext &context, const CatalogEntry &entry) {
 	auto &bound = HiveTableSet::GetTableInfo(entry);
-	if (!HiveTransactionCache::ConnectionScoped(context)) {
+	if (!HiveTransactionCache::ConnectionScoped(context.GetContext())) {
 		return bound;
 	}
 	HiveTableInfo current;

@@ -1642,7 +1642,7 @@ unique_ptr<MultiFileList> HiveMultiFileList::DynamicFilterPushdown(MultiFileDyna
 		const LogicalType &type;
 	};
 	vector<PartitionKeyFilter> key_filters;
-	for (auto &entry : info.filters.ColumnFilters()) {
+	for (auto &entry : info.filters) {
 		auto primary_index = info.column_indexes[entry.GetIndex()].GetPrimaryIndex();
 		if (IsVirtualColumn(primary_index)) {
 			continue;
