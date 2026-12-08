@@ -1,0 +1,250 @@
+# name: test/sql/hive_metastore/partition_pruning.test
+# description: Partition pruning on typed partition keys: the default partition, filters mixing partition and data
+# group: [hive_metastore]
+
+# columns, join filters and partition values the key's type can't hold
+
+require parquet
+
+require hive
+
+require-env HIVE_METASTORE_URI
+
+require-env HIVE_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.hms_pruning CASCADE;
+
+statement ok
+CREATE SCHEMA hms.hms_pruning;
+
+statement ok
+CREATE TABLE hms.hms_pruning.t (id INTEGER, v VARCHAR, d DATE, n INTEGER, x DECIMAL(10,2), ts TIMESTAMP, s VARCHAR)
+PARTITIONED BY (d, n, x, ts, s);
+
+query I
+SELECT count(*) FROM hms.hms_pruning.t WHERE n = 1;
+----
+0
+
+statement ok
+INSERT INTO hms.hms_pruning.t VALUES
+(1, 'a', DATE '2024-01-01', 1, 1.50, TIMESTAMP '2024-01-01 10:00:00', 'eu'),
+(2, 'b', DATE '2024-01-02', 2, 2.25, TIMESTAMP '2024-01-02 11:30:00', 'us'),
+(3, 'c', DATE '2024-02-01', 10, 10.00, TIMESTAMP '2024-02-01 00:00:00', 'eu'),
+(4, 'd', NULL, NULL, NULL, NULL, NULL);
+
+# a partition whose file is not parquet: a query reading it fails, so the queries below succeed only if they prune it
+statement ok
+COPY (SELECT 'not parquet' AS c, 1 AS p) TO '{HIVE_WAREHOUSE}/hms_pruning_poison' (FORMAT csv, PARTITION_BY (p));
+
+statement ok
+CALL hive_add_partition('hms.hms_pruning.t', {d: DATE '2030-01-01', n: 99, x: 99.99, ts: TIMESTAMP '2030-01-01 00:00:00', s: 'poison'}, location := '{HIVE_WAREHOUSE}/hms_pruning_poison/p=1');
+
+statement error
+SELECT count(*) FROM hms.hms_pruning.t;
+----
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE d = DATE '2024-01-02';
+----
+2
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE d < DATE '2024-02-01' ORDER BY id;
+----
+1
+2
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE n >= 2 AND n < 50 ORDER BY id;
+----
+2
+3
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE x = 2.25;
+----
+2
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE x BETWEEN 1 AND 10 ORDER BY id;
+----
+1
+2
+3
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE ts >= TIMESTAMP '2024-01-02 00:00:00' AND ts < TIMESTAMP '2025-01-01' ORDER BY id;
+----
+2
+3
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE year(ts) = 2024 AND month(d) = 1 ORDER BY id;
+----
+1
+2
+
+# the default partition reads as NULL: kept by IS NULL, pruned by any comparison
+query I
+SELECT id FROM hms.hms_pruning.t WHERE n IS NULL;
+----
+4
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE s IS NULL AND d IS NULL;
+----
+4
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE n <> 99 ORDER BY id;
+----
+1
+2
+3
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE coalesce(n, 0) < 5 ORDER BY id;
+----
+1
+2
+4
+
+# OR across keys
+query I
+SELECT id FROM hms.hms_pruning.t WHERE s = 'us' OR d = DATE '2024-02-01' ORDER BY id;
+----
+2
+3
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE (n = 1 OR x = 10) AND s = 'eu' ORDER BY id;
+----
+1
+3
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE s IN ('eu', 'us') ORDER BY id;
+----
+1
+2
+3
+
+# a filter on a data column, or one mixing partition and data columns, does not prune: with a partition filter
+# beside it the query still reads only what that filter keeps
+query I
+SELECT id FROM hms.hms_pruning.t WHERE s <> 'poison' AND (n = 1 OR v = 'c') ORDER BY id;
+----
+1
+3
+
+statement error
+SELECT id FROM hms.hms_pruning.t WHERE n = 1 OR v = 'c';
+----
+
+query I
+SELECT id FROM hms.hms_pruning.t WHERE n < 50 AND v <> 'a' ORDER BY id;
+----
+2
+3
+
+# a pruning filter is decided by the partition values and is taken out of the plan
+query II
+EXPLAIN SELECT id FROM hms.hms_pruning.t WHERE n < 5;
+----
+physical_plan	<!REGEX>:.*FILTER.*
+
+query II
+EXPLAIN SELECT id FROM hms.hms_pruning.t WHERE n < 5;
+----
+physical_plan	<REGEX>:.*File Filters.*n < 5.*
+
+# a volatile filter decides nothing
+statement error
+SELECT id FROM hms.hms_pruning.t WHERE n + random() < 1000;
+----
+
+# join filters prune the partitions the build side does not hold
+query I
+SELECT id FROM hms.hms_pruning.t JOIN (VALUES (DATE '2024-01-01'), (DATE '2024-02-01')) days(d) USING (d) ORDER BY id;
+----
+1
+3
+
+query I
+SELECT id FROM hms.hms_pruning.t JOIN (VALUES (2), (10)) k(n) USING (n) ORDER BY id;
+----
+2
+3
+
+query I
+SELECT t.id FROM hms.hms_pruning.t t JOIN (SELECT DATE '2024-01-01' + i::INTEGER AS d FROM range(40) r(i)) days ON t.d = days.d WHERE t.s = 'eu' ORDER BY id;
+----
+1
+3
+
+# the key statistics are the values of the partitions read
+statement ok
+SET hive_enable_partition_key_statistics = true;
+
+query II
+SELECT min(n), max(n) FROM hms.hms_pruning.t WHERE n < 50;
+----
+1	10
+
+statement ok
+RESET hive_enable_partition_key_statistics;
+
+# a partition value the key's type can't hold fails the query that evaluates it, and only that one
+statement ok
+COPY (FROM (VALUES (1, '1'), (2, 'abc'), (3, '3')) t(id, k)) TO '{HIVE_WAREHOUSE}/hms_pruning_scan' (FORMAT parquet, PARTITION_BY (k), OVERWRITE_OR_IGNORE);
+
+query II
+SELECT id, k FROM hive_scan('{HIVE_WAREHOUSE}/hms_pruning_scan', schema := {id: 'INTEGER', k: 'INTEGER'}, partitions := [{k: '1'}, {k: '3'}, {k: 'NULL'}, {k: ''}, {k: '__HIVE_DEFAULT_PARTITION__'}]) WHERE k = 3;
+----
+3	3
+
+statement error
+SELECT id FROM hive_scan('{HIVE_WAREHOUSE}/hms_pruning_scan', schema := {id: 'INTEGER', k: 'INTEGER'}, partitions := [{k: '1'}, {k: 'abc'}, {k: '3'}]) WHERE k = 3;
+----
+Unable to cast 'abc' (from Hive partition column 'K') to: 'INTEGER'
+
+statement error
+SELECT id FROM hive_scan('{HIVE_WAREHOUSE}/hms_pruning_scan', schema := {id: 'INTEGER', k: 'INTEGER'}, partitions := [{k: '1'}, {k: 'abc'}, {k: '3'}]) WHERE k IS NULL;
+----
+Unable to cast 'abc' (from Hive partition column 'K') to: 'INTEGER'
+
+statement error
+SELECT id, k FROM hive_scan('{HIVE_WAREHOUSE}/hms_pruning_scan', schema := {id: 'INTEGER', k: 'INTEGER'}, partitions := [{k: '1'}, {k: 'abc'}]);
+----
+Unable to cast 'abc' (from Hive partition column 'K') to: 'INTEGER'
+
+# read as text, the value is fine
+query I
+SELECT id FROM hive_scan('{HIVE_WAREHOUSE}/hms_pruning_scan', schema := {id: 'INTEGER', k: 'VARCHAR'}, partitions := [{k: '1'}, {k: 'abc'}, {k: '3'}]) WHERE k = 'abc';
+----
+2
+
+# a filter that errors for a partition does not prune it at planning; the scan then fails evaluating it
+statement error
+SELECT id FROM hive_scan('{HIVE_WAREHOUSE}/hms_pruning_scan', schema := {id: 'INTEGER', k: 'VARCHAR'}, partitions := [{k: '1'}, {k: 'empty', location: '{HIVE_WAREHOUSE}/hms_pruning_scan_empty'}, {k: '3'}]) WHERE CAST(k AS INTEGER) >= 3;
+----
+Could not convert string 'empty' to INT32 when casting from source column k
+
+statement error
+SELECT id FROM hive_scan('{HIVE_WAREHOUSE}/hms_pruning_scan', schema := {id: 'INTEGER', k: 'INTEGER'}, partitions := [{k: '1'}, {k: 'abc'}, {k: '3'}]) JOIN (VALUES (3)) v(k) USING (k);
+----
+Unable to cast 'abc' (from Hive partition column 'K') to: 'INTEGER'
+
+# a partition a filter on another key already pruned is not converted
+query I
+SELECT id FROM hive_scan('{HIVE_WAREHOUSE}/hms_pruning_scan', schema := {id: 'INTEGER', j: 'VARCHAR', k: 'INTEGER'}, partition_keys := ['j', 'k'], partitions := [{j: 'a', k: '3', location: '{HIVE_WAREHOUSE}/hms_pruning_scan/k=3'}, {j: 'b', k: 'abc', location: '{HIVE_WAREHOUSE}/hms_pruning_scan/k=abc'}]) WHERE j = 'a';
+----
+3
+
+statement ok
+DROP SCHEMA hms.hms_pruning CASCADE;

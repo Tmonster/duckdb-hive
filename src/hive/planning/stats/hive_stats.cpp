@@ -506,23 +506,15 @@ unique_ptr<BaseStatistics> HivePartitionStatistics(ClientContext &context, Table
 	auto &type = bind_data.columns[input.column_index.GetPrimaryIndex()].type;
 	unique_ptr<BaseStatistics> result;
 	value_set_t distinct_values;
-	auto partitions = info.Partitions(context);
+	// the values as the scan emits them, the same the pruning evaluates
+	auto key_values = info.PartitionKeyValues(context);
+	auto &column = key_values->Column(context, key_index, type);
 	for (auto partition_index : *partition_indexes) {
-		auto &partition = (*partitions)[partition_index];
-		if (key_index >= partition.values.size()) {
-			// The metastore registered the partition with fewer values than the table has keys
-			return nullptr;
-		}
-		Value value;
-		try {
-			// the value as the scan emits it: the hive NULL sentinel mapped to NULL, converted to the column's declared
-			// type. The same call the scan and the pruning use, so none of the three can disagree about a partition
-			value =
-			    HiveTypes::PartitionValue(context, info.partition_keys[key_index], partition.values[key_index], type);
-		} catch (std::exception &) {
+		if (column.failed[partition_index]) {
 			// a value the column's type cannot hold: reading the partition would fail, but planning must not
 			return nullptr;
 		}
+		auto value = column.values.GetValue(partition_index);
 		auto value_stats = BaseStatistics::FromConstant(value);
 		if (!result) {
 			result = value_stats.ToUnique();
