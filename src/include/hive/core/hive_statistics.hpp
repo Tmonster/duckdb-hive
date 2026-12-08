@@ -14,7 +14,7 @@ struct HiveBasicStatistics {
 	optional_idx row_count;
 	//! The parameters claim statistics, which a write that does not update them withdraws
 	bool claimed = false;
-	//! They vouch for the statistics of some column
+	//! COLUMN_STATS_ACCURATE vouches for the statistics of some column
 	bool column_statistics = false;
 
 public:

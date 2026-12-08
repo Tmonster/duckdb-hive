@@ -60,7 +60,6 @@ HiveBasicStatistics HiveBasicStatistics::FromParameters(const unordered_map<stri
 	} else if (parameters.count(STATS_GENERATED)) {
 		result.claimed = true;
 		vouched = true;
-		result.column_statistics = true;
 	}
 	if (parameters.count("numRows")) {
 		result.claimed = true;
@@ -82,9 +81,6 @@ vector<string> HiveBasicStatistics::AccurateColumns(const unordered_map<string, 
 	vector<string> result;
 	auto accurate = parameters.find(COLUMN_STATS_ACCURATE);
 	if (accurate == parameters.end()) {
-		if (parameters.count(STATS_GENERATED)) {
-			result = columns;
-		}
 		return result;
 	}
 	auto names = AccurateColumnNames(accurate->second);

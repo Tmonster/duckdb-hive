@@ -67,12 +67,13 @@ the `sample` event of `HiveScan`). Small unpartitioned parquet tables keep the e
   Hive before 2.1 wrote it) or, without `COLUMN_STATS_ACCURATE`, with `STATS_GENERATED_VIA_STATS_TASK` set (Trino).
   `numRows` alone (Hive leaves it when it withdraws the flag), `-1`, a value that is not a count and `0` with a
   non-zero `totalSize` are not; Spark's `spark.sql.statistics.*` are not read. Nothing is listed for the estimate.
-- **Distinct counts**: from `get_table_statistics_req`, or `get_aggr_stats_for` over the partitions a scan reads (all
-  of which must claim column statistics, and all of which the metastore must find), for the data columns
+- **Distinct counts**: from `get_table_statistics_req`, or `get_aggr_stats_for` over the partitions a scan reads (all of
+  which must claim column statistics, and all of which the metastore must find), for the data columns
   `COLUMN_STATS_ACCURATE` marks accurate: one call per table and query (logged as `distinct_counts`), none when nothing
-  claims column statistics. Only the distinct count is used: the optimizer relies on min/max and NULL counts to remove
-  filters, which statistics the metastore does not guarantee could make return wrong rows. A metastore without the
-  methods, or one that fails the call, leaves the estimate to the files. The DuckDB-file metastore records none.
+  claims column statistics (Trino's marker vouches for none). Only the distinct count is used: the optimizer relies on
+  min/max and NULL counts to remove filters, which statistics the metastore does not guarantee could make return wrong
+  rows. A metastore without the methods, or one that fails the call, leaves the columns without one. The DuckDB-file
+  metastore records none.
 - **Writes**: an INSERT, `hive_set_table_location` and `hive_set_partition_location` remove `COLUMN_STATS_ACCURATE`,
   `STATS_GENERATED_VIA_STATS_TASK`, `numRows`, `rawDataSize`, `numFiles` and `totalSize` from the table and from each
   existing partition they change that claims statistics, as Hive does when it can not update them (a Hive Metastore
