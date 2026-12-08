@@ -1,0 +1,38 @@
+# name: test/sql/interop/verify_write/parquet_types.test
+# description: DuckDB writes a Parquet table with Hive's primitive types; Hive's engine reads it afterwards (parquet_types.hql, compared to parquet_types.hql.out by scripts/hive_interop/verify_write.sh)
+# group: [verify_write]
+
+require parquet
+
+require json
+
+require hive
+
+require-env HIVE_INTEROP_METASTORE_URI
+
+require-env HIVE_INTEROP_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_INTEROP_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_INTEROP_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.interop_write_types CASCADE;
+
+statement ok
+CREATE SCHEMA hms.interop_write_types;
+
+statement ok
+CREATE TABLE hms.interop_write_types.parquet_types (
+	c_tinyint TINYINT, c_smallint SMALLINT, c_int INTEGER, c_bigint BIGINT, c_float FLOAT, c_double DOUBLE,
+	c_decimal DECIMAL(10, 2), c_string VARCHAR, c_boolean BOOLEAN, c_date DATE, c_timestamp TIMESTAMP);
+
+statement ok
+INSERT INTO hms.interop_write_types.parquet_types VALUES
+	(1, 10, 100, 1000, 1.5, 2.25, 123.45, 'one', true, DATE '2024-01-01', TIMESTAMP '2024-01-01 10:00:00'),
+	(-2, -20, -200, -2000, -0.5, -4.75, -0.01, 'two', false, DATE '1999-12-31', TIMESTAMP '1999-12-31 23:59:59.123'),
+	(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+query I
+SELECT count(*) FROM hms.interop_write_types.parquet_types;
+----
+3

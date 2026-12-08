@@ -1,0 +1,53 @@
+# name: test/sql/interop/verify_read/partitions.test
+# description: Hive's engine wrote the tables (scripts/hive_interop/seed/verify_read.sql): DuckDB reads Hive's partitions, including the NULL (default) partition, integer partition keys and external tables
+# group: [verify_read]
+
+require parquet
+
+require json
+
+require hive
+
+require-env HIVE_INTEROP_METASTORE_URI
+
+statement ok
+ATTACH '{HIVE_INTEROP_METASTORE_URI}' AS hms (TYPE hive);
+
+query IRTT
+SELECT * FROM hms.interop_read.orders ORDER BY id;
+----
+1	10.0	eu	2024-01-01
+2	20.0	eu	2024-01-01
+3	30.0	us	2024-01-01
+4	40.0	eu	2024-01-02
+5	50.0	NULL	2024-01-02
+
+# __HIVE_DEFAULT_PARTITION__ is NULL
+query I
+SELECT id FROM hms.interop_read.orders WHERE region IS NULL;
+----
+5
+
+query TTI
+SELECT region, dt, count(*) FROM hms.interop_read.orders WHERE dt = '2024-01-01' GROUP BY ALL ORDER BY ALL;
+----
+eu	2024-01-01	2
+us	2024-01-01	1
+
+query ITI
+SELECT * FROM hms.interop_read.events ORDER BY id;
+----
+1	e1	2023
+2	e2	2024
+3	e3	2024
+
+query I
+SELECT count(*) FROM hms.interop_read.events WHERE yr = 2024;
+----
+2
+
+query IT
+SELECT * FROM hms.interop_read.external_rows ORDER BY id;
+----
+1	ext1
+2	ext2

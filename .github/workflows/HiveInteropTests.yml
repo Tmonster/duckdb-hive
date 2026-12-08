@@ -1,0 +1,60 @@
+# Interop with Apache Hive's engine: starts a Hive Metastore and a HiveServer2 (scripts/hive_interop/docker-compose.yml),
+# lets Hive write the tables DuckDB reads (test/sql/interop/verify_read) and read the tables DuckDB writes
+# (test/sql/interop/verify_write). A release build with DuckDB's assertions on.
+
+name: Hive interop tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  hive-interop:
+    name: Hive engine interop
+    runs-on: ubuntu-24.04
+
+    env:
+      GEN: ninja
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Free disk space
+        uses: ./duckdb/.github/actions/cleanup_runner
+
+      - uses: docker/setup-compose-action@v1
+
+      # starts while the extension builds
+      - name: Start Hive
+        run: make hive-interop-fixture
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq ninja-build
+
+      - name: Setup Ccache
+        uses: ./duckdb/.github/actions/ccache-action
+        with:
+          key: local-hive-tests
+          save: false
+
+      # two links at a time: a release build links four by default, which can exhaust the runner's memory
+      - name: Build
+        uses: duckdb/duckdb-ci/build-duckdb@main
+        with:
+          build-type: release
+          build: make release EXT_RELEASE_FLAGS="-DFORCE_ASSERT=1 -DDUCKDB_RELEASE_LINK_JOBS=2"
+          vcpkg-commit: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3 # Release 2026.06.2
+
+      - name: Run tests
+        run: make test-hive-interop
+
+      - name: Hive logs
+        if: always()
+        run: docker compose -f scripts/hive_interop/docker-compose.yml logs --no-color | tail -300
