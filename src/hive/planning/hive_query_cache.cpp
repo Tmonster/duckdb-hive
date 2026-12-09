@@ -1,6 +1,7 @@
 #include "hive/planning/hive_query_cache.hpp"
 
 #include "hive/core/hive_location.hpp"
+#include "hive/core/hive_types.hpp"
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -84,6 +85,45 @@ void ClearHiveListingCache(ClientContext &context) {
 	}
 }
 
+HivePartitionKeyValues::HivePartitionKeyValues(shared_ptr<const vector<HivePartitionInfo>> partitions_p,
+                                               vector<string> partition_keys_p)
+    : partitions(std::move(partitions_p)), partition_keys(std::move(partition_keys_p)) {
+}
+
+const HivePartitionKeyColumn &HivePartitionKeyValues::Column(ClientContext &context, idx_t key_index,
+                                                             const LogicalType &type) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	for (auto &column : columns) {
+		if (column->key_index == key_index && column->values.GetType() == type) {
+			return *column;
+		}
+	}
+	auto column = make_uniq<HivePartitionKeyColumn>(key_index, type, partitions->size());
+	HiveTypes::PartitionValues(context, *partitions, key_index, column->values, column->failed);
+	columns.push_back(std::move(column));
+	return *columns.back();
+}
+
+Value HivePartitionKeyValues::GetValue(ClientContext &context, idx_t partition_index, idx_t key_index,
+                                       const LogicalType &type) {
+	auto &column = Column(context, key_index, type);
+	if (column.failed[partition_index]) {
+		throw CastError(partition_index, column);
+	}
+	return column.values.GetValue(partition_index);
+}
+
+InvalidInputException HivePartitionKeyValues::CastError(idx_t partition_index,
+                                                        const HivePartitionKeyColumn &column) const {
+	auto &key = partition_keys[column.key_index];
+	auto &partition = (*partitions)[partition_index];
+	if (column.key_index >= partition.values.size()) {
+		return InvalidInputException("The Hive partition at '%s' has no value for partition column '%s'",
+		                             partition.location, StringUtil::Upper(key));
+	}
+	return HiveTypes::PartitionValueError(key, partition.values[column.key_index], column.values.GetType());
+}
+
 shared_ptr<HiveQueryCache> HiveQueryCache::Get(ClientContext &context) {
 	return context.GetContext().GetRegisteredState().GetOrCreate<HiveQueryCache>(HIVE_QUERY_CACHE);
 }
@@ -99,7 +139,19 @@ void HiveQueryCache::QueryEnd(ClientContext &context) {
 	hive_tables.clear();
 	samples.clear();
 	footers.clear();
+	partition_key_values.clear();
 	scan_count = 0;
+}
+
+shared_ptr<HivePartitionKeyValues>
+HiveQueryCache::GetPartitionKeyValues(const shared_ptr<const vector<HivePartitionInfo>> &partitions,
+                                      const vector<string> &partition_keys) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	auto &entry = partition_key_values[partitions.get()];
+	if (!entry) {
+		entry = make_shared_ptr<HivePartitionKeyValues>(partitions, partition_keys);
+	}
+	return entry;
 }
 
 idx_t HiveQueryCache::NextScanId() {

@@ -6,5 +6,6 @@ template benchmark/many_partitions/many_partitions.benchmark.in
 NAME=100k
 PARTITIONS=100000
 QUERY=full_scan
+CACHE_SCOPE=transaction
 RESULT_COLUMNS=ii
 RESULT=1000000	249999750000.0

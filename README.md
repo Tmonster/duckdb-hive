@@ -100,7 +100,11 @@ Postgres JDBC driver, which the Hive image lacks). The files live on the local f
   are partitioned per day on their date column (`l_shipdate`, `o_orderdate`, `ss_sold_date_sk`, ...: about 2500
   partitions for TPC-H's, 1800 for TPC-DS's), the dimension tables are unpartitioned.
 - `benchmark/many_partitions/10k`, `100k`: a table with 10k or 100k partitions of one tiny file each; point, range,
-  IN-list, join-filter and full scans, and `hive_partitions`. The data is tiny, so these time the metadata.
+  IN-list, join-filter and full scans, and `hive_partitions`. The data is tiny, so these time the metadata. The
+  `*_date` benchmarks of `100k` read the same files through a second table with a DATE key, its partitions registered
+  by `hive_repair_table`. They run with `hive_metadata_cache_scope = 'connection'`, so the timed runs reuse the
+  partitions the first run fetched and time the partition filter: point, range, IN-list, OR of ranges with a function
+  of the key, and join filter.
 
 The first run of a suite generates the data and writes the tables (several minutes at SF10); later runs reuse them.
 Build with `BUILD_BENCHMARK=1` and without assertions (the TPC-DS load trips one of DuckDB's), then:

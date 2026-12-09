@@ -5,7 +5,8 @@
 # are involved. On main only the build runs, to save the ccache that PR branches restore from.
 #
 # The suites: TPC-H and TPC-DS at SF10 with the fact tables partitioned per day on their date columns, and
-# many_partitions (10k and 100k partitions with tiny files: the timings are the metadata).
+# many_partitions (10k and 100k partitions with tiny files: the timings are the metadata; the *_date benchmarks keep the
+# partitions cached for the connection, so they time the partition filter).
 
 name: Regression
 on:
