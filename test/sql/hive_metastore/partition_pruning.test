@@ -214,8 +214,12 @@ RESET hive_partition_load_parallelism;
 statement ok
 CREATE TABLE hms.hms_pruning.many (id INTEGER, k INTEGER) PARTITIONED BY (k);
 
+loop b 0 7
+
 statement ok
-INSERT INTO hms.hms_pruning.many SELECT i, i FROM range(700) r(i);
+INSERT INTO hms.hms_pruning.many SELECT i, i FROM range(${b} * 100, (${b} + 1) * 100) r(i);
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs();
