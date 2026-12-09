@@ -1,6 +1,8 @@
 #pragma once
 
+#include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
+#include "duckdb/common/pair.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/main/client_context_state.hpp"
@@ -34,6 +36,14 @@ struct HiveFooterEntry {
 	//! Set by the first scan to ask; the footers stay empty when the table has none to give
 	bool read DUCKDB_GUARDED_BY(lock) = false;
 	vector<shared_ptr<BaseUnionData>> footers DUCKDB_GUARDED_BY(lock);
+};
+
+//! The distinct counts the metastore records for a table's columns, fetched once per query for the scans of the table
+//! that read the same partitions
+struct HiveDistinctCountEntry {
+	annotated_mutex lock;
+	//! The partitions read (indexes into the table's, none for an unpartitioned table) and the counts by column
+	vector<pair<vector<idx_t>, shared_ptr<const case_insensitive_map_t<idx_t>>>> fetched DUCKDB_GUARDED_BY(lock);
 };
 
 //! A directory's recursive listing, fetched a page at a time as it is read
@@ -79,6 +89,8 @@ public:
 	shared_ptr<HiveTableSampleEntry> GetSample(const string &table);
 	//! 'key' identifies the table and how its footers are read
 	shared_ptr<HiveFooterEntry> GetFooters(const string &key);
+	//! 'table' identifies the table (HiveScanInfo::CacheKey)
+	shared_ptr<HiveDistinctCountEntry> GetDistinctCounts(const string &table);
 	//! The recursive listing of 'directory', fetched page by page as it is read. With 'cache_in_connection' the
 	//! listing is kept beyond the query (hive_cache_listings)
 	shared_ptr<MultiFileList> GetDirectoryListing(ClientContext &context, const string &directory,
@@ -93,6 +105,7 @@ private:
 	unordered_map<string, shared_ptr<HiveTableEntry>> hive_tables DUCKDB_GUARDED_BY(lock);
 	unordered_map<string, shared_ptr<HiveTableSampleEntry>> samples DUCKDB_GUARDED_BY(lock);
 	unordered_map<string, shared_ptr<HiveFooterEntry>> footers DUCKDB_GUARDED_BY(lock);
+	unordered_map<string, shared_ptr<HiveDistinctCountEntry>> distinct_counts DUCKDB_GUARDED_BY(lock);
 	idx_t scan_count DUCKDB_GUARDED_BY(lock) = 0;
 };
 

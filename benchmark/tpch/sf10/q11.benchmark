@@ -5,3 +5,4 @@
 template benchmark/tpch/tpch_q11.benchmark.in
 SF=10
 SF_NAME=sf10
+METASTORE=thrift://localhost:9085

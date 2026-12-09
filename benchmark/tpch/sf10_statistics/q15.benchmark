@@ -1,0 +1,10 @@
+# name: benchmark/tpch/sf10_statistics/q15.benchmark
+# description: Run query 15 from the TPC-H benchmark at SF10 on Hive tables with the row counts ANALYZE records (metastore in a DuckDB file)
+# group: [sf10_statistics]
+
+template benchmark/tpch/tpch.benchmark.in
+QUERY_NUMBER=15
+QUERY_NUMBER_PADDED=15
+SF=10
+SF_NAME=sf10
+METASTORE=/tmp/duckdb-hive-benchmark-warehouse/benchmark/bench_tpch_sf10_statistics.duckdb

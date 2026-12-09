@@ -275,6 +275,7 @@ TableFunction HiveTable::GetHiveScanFunction(ClientContext &context, unique_ptr<
 	for (auto &key : table_info.partition_keys) {
 		scan_info->partition_keys.push_back(key.name);
 	}
+	scan_info->statistics = HiveBasicStatistics::FromParameters(table_info.parameters);
 	// the partitions are fetched from the metastore on first use (HiveScanInfo::Partitions), not at bind
 	return BindHiveScan(context, std::move(scan_info), bind_data);
 }

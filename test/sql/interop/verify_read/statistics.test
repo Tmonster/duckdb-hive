@@ -1,0 +1,77 @@
+# name: test/sql/interop/verify_read/statistics.test
+# description: The statistics Hive's ANALYZE TABLE computed (scripts/hive_interop/seed/verify_read.sql) are the scans' row counts and their columns' distinct counts
+# group: [verify_read]
+
+require parquet
+
+require hive
+
+require-env HIVE_INTEROP_METASTORE_URI
+
+statement ok
+ATTACH '{HIVE_INTEROP_METASTORE_URI}' AS hms (TYPE hive, READ_ONLY);
+
+statement ok
+CALL enable_logging('HiveScan');
+
+# numRows of the partitions read, with no file listed or opened for the estimate
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.interop_read.analyzed_parts;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"5".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.interop_read.analyzed_parts WHERE ts = '2024/01/02';
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"3".*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HiveScan') WHERE event IN ('sample', 'listing');
+----
+0
+
+# get_aggr_stats_for found every partition read by its escaped name
+query IT
+SELECT partitions_read, detail FROM duckdb_logs_parsed('HiveScan') WHERE event = 'distinct_counts' ORDER BY ALL;
+----
+1	2 of 2 columns
+2	2 of 2 columns
+
+# the distinct count of name, not one value per row
+query II
+EXPLAIN (FORMAT JSON) SELECT name, count(*) FROM hms.interop_read.analyzed_parts GROUP BY name;
+----
+physical_plan	<REGEX>:.*"name":\s*"HASH_GROUP_BY".*"Estimated Cardinality":\s*"2".*
+
+statement ok
+SET hive_use_metastore_statistics = false;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT name, count(*) FROM hms.interop_read.analyzed_parts GROUP BY name;
+----
+physical_plan	<REGEX>:.*"name":\s*"HASH_GROUP_BY".*"Estimated Cardinality":\s*"10".*
+
+statement ok
+RESET hive_use_metastore_statistics;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# get_table_statistics_req for an unpartitioned table; its footers give the row count
+query I
+SELECT count(*) FROM hms.interop_read.analyzed a JOIN hms.interop_read.analyzed b USING (name);
+----
+14
+
+query T
+SELECT detail FROM duckdb_logs_parsed('HiveScan') WHERE event = 'distinct_counts';
+----
+4 of 4 columns
+
+statement ok
+SET hive_footer_statistics_max_files = 0;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.interop_read.analyzed;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"6".*

@@ -4,8 +4,9 @@
 # scripts/hive_benchmark (catalog in Postgres over JDBC, files on the local file system), so no network or credentials
 # are involved. On main only the build runs, to save the ccache that PR branches restore from.
 #
-# The suites: TPC-H and TPC-DS at SF10 with the fact tables partitioned per day on their date columns, and
-# many_partitions (10k and 100k partitions with tiny files: the timings are the metadata).
+# The suites: TPC-H and TPC-DS at SF10 with the fact tables partitioned per day on their date columns, TPC-H over the
+# same files with the row counts ANALYZE records (in a metastore kept in a DuckDB file), and many_partitions (10k and
+# 100k partitions with tiny files: the timings are the metadata).
 
 name: Regression
 on:
@@ -151,6 +152,9 @@ jobs:
           - name: TPC-H SF10
             benchmarks: '^benchmark/tpch/sf10/q[0-9]+\.benchmark$'
             load: benchmark/tpch/sf10/q01.benchmark
+          - name: TPC-H SF10 statistics
+            benchmarks: '^benchmark/tpch/sf10_statistics/q[0-9]+\.benchmark$'
+            load: benchmark/tpch/sf10_statistics/q01.benchmark
           - name: TPC-DS SF10
             benchmarks: '^benchmark/tpcds/sf10/q[0-9]+\.benchmark$'
             load: benchmark/tpcds/sf10/q01.benchmark

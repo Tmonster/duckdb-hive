@@ -99,6 +99,7 @@ void HiveQueryCache::QueryEnd(ClientContext &context) {
 	hive_tables.clear();
 	samples.clear();
 	footers.clear();
+	distinct_counts.clear();
 	scan_count = 0;
 }
 
@@ -136,6 +137,15 @@ shared_ptr<HiveFooterEntry> HiveQueryCache::GetFooters(const string &key) {
 	auto &entry = footers[key];
 	if (!entry) {
 		entry = make_shared_ptr<HiveFooterEntry>();
+	}
+	return entry;
+}
+
+shared_ptr<HiveDistinctCountEntry> HiveQueryCache::GetDistinctCounts(const string &table) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	auto &entry = distinct_counts[table];
+	if (!entry) {
+		entry = make_shared_ptr<HiveDistinctCountEntry>();
 	}
 	return entry;
 }

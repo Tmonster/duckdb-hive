@@ -9,6 +9,7 @@
 
 #include "duckdb/common/enums/access_mode.hpp"
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/optional_idx.hpp"
@@ -171,6 +172,17 @@ public:
 	//! Partitions that already exist are skipped and returned.
 	virtual vector<HivePartitionInput> BatchCreatePartitions(ClientContext &context, const HiveTableInfo &table,
 	                                                         const vector<HivePartitionInput> &partitions) = 0;
+
+	//! Remove the statistics parameters (HiveBasicStatistics::Withdraw) of those of 'partitions' that exist
+	virtual void WithdrawPartitionStatistics(ClientContext &context, const HiveTableInfo &table,
+	                                         const vector<vector<string>> &partitions) = 0;
+	//! The distinct counts the metastore records for 'columns' of 'table': its own if unpartitioned, else aggregated
+	//! over 'partitions', when every one of them has statistics. Empty when it records none
+	virtual case_insensitive_map_t<idx_t> GetDistinctCounts(ClientContext &context, const HiveTableInfo &table,
+	                                                        const vector<string> &columns,
+	                                                        const vector<vector<string>> &partitions) {
+		return {};
+	}
 
 	template <class TARGET>
 	TARGET &Cast() {

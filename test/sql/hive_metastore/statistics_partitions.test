@@ -1,0 +1,166 @@
+# name: test/sql/hive_metastore/statistics_partitions.test
+# description: COLUMN_STATS_ACCURATE and the row counts of partitions, written into the metastore kept in a DuckDB
+# group: [hive_metastore]
+
+# database as Hive's ANALYZE TABLE writes them
+
+require parquet
+
+require hive
+
+require-env HIVE_TEST_CONFIG duckdb
+
+require-env HIVE_METASTORE_URI
+
+require-env HIVE_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.part_stats CASCADE;
+
+statement ok
+CREATE SCHEMA hms.part_stats;
+
+statement ok
+CREATE TABLE hms.part_stats.u WITH (format = 'csv') AS SELECT range AS id FROM range(1000);
+
+statement ok
+CREATE TABLE hms.part_stats.p (id INTEGER, name VARCHAR, dt VARCHAR) PARTITIONED BY (dt);
+
+statement ok
+INSERT INTO hms.part_stats.p SELECT range, 'n' || (range % 7), chr(97 + (range % 4)::INTEGER) FROM range(4000);
+
+statement ok
+DETACH hms;
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS meta;
+
+statement ok
+UPDATE meta.partitions SET parameters = MAP {'numRows': '100000',
+    'COLUMN_STATS_ACCURATE': '{"BASIC_STATS":"true","COLUMN_STATS":{"id":"true","name":"true"}}'}
+WHERE tbl_name = 'p' AND part_values = ['a'];
+
+statement ok
+UPDATE meta.partitions SET parameters = MAP {'numRows': '200000', 'COLUMN_STATS_ACCURATE': '{"BASIC_STATS":"true"}'}
+WHERE tbl_name = 'p' AND part_values = ['b'];
+
+statement ok
+UPDATE meta.partitions SET parameters = MAP {'numRows': '300000', 'COLUMN_STATS_ACCURATE': '{"BASIC_STATS":"false"}'}
+WHERE tbl_name = 'p' AND part_values = ['c'];
+
+statement ok
+DETACH meta;
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS hms (TYPE hive);
+
+# the sum over the partitions read
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.part_stats.p WHERE dt IN ('a', 'b');
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"300000".*
+
+# partitions without (accurate) statistics at the average of those with
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.part_stats.p;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"600000".*
+
+# none read has any: the sampled files
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.part_stats.p WHERE dt IN ('c', 'd');
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"2000".*
+
+statement ok
+CALL enable_logging('HiveScan');
+
+# column statistics are asked for only when every partition read claims them; this metastore records none
+query I
+SELECT count(*) FROM hms.part_stats.p WHERE dt = 'a' AND name = 'n1';
+----
+143
+
+query T
+SELECT detail FROM duckdb_logs_parsed('HiveScan') WHERE event = 'distinct_counts';
+----
+0 of 2 columns
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM hms.part_stats.p WHERE dt IN ('a', 'b') AND name = 'n1';
+----
+286
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HiveScan') WHERE event = 'distinct_counts';
+----
+0
+
+# an INSERT withdraws the statistics of the partitions it adds files to, and leaves the others
+statement ok
+INSERT INTO hms.part_stats.p VALUES (4000, 'x', 'a'), (4001, 'x', 'e');
+
+query TT
+SELECT partition_values[1], parameters['numRows'] FROM hive_get_partition_response('hms.part_stats.p', {dt: 'a'})
+UNION ALL SELECT partition_values[1], parameters['numRows'] FROM hive_get_partition_response('hms.part_stats.p', {dt: 'b'})
+ORDER BY ALL;
+----
+a	NULL
+b	200000
+
+query I
+SELECT count(*) FROM hms.part_stats.p;
+----
+4002
+
+# and so does moving a partition
+statement ok
+CALL hive_set_partition_location('hms.part_stats.p', {dt: 'b'}, '{HIVE_WAREHOUSE}/part_stats/p/dt=b');
+
+query T
+SELECT parameters FROM hive_get_partition_response('hms.part_stats.p', {dt: 'b'});
+----
+{}
+
+# the table's own COLUMN_STATS_ACCURATE, as Hive writes it and as Hive before 2.1 did
+foreach accurate {"BASIC_STATS":"true"} true
+
+statement ok
+ALTER TABLE hms.part_stats.u SET ("numRows" = '5000', "COLUMN_STATS_ACCURATE" = '{accurate}');
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.part_stats.u;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"5000".*
+
+endloop
+
+foreach accurate {"BASIC_STATS":"false"} {"COLUMN_STATS":{"id":"true"}} false {} not-json
+
+statement ok
+ALTER TABLE hms.part_stats.u SET ("numRows" = '5000', "COLUMN_STATS_ACCURATE" = '{accurate}');
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.part_stats.u;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"1000".*
+
+endloop
+
+# no rows and no size: an empty table, which the plan shows as one row
+statement ok
+ALTER TABLE hms.part_stats.u SET ("numRows" = '0', "totalSize" = '0', "COLUMN_STATS_ACCURATE" = '{"BASIC_STATS":"true"}');
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.part_stats.u;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"1".*
+
+statement ok
+DROP SCHEMA hms.part_stats CASCADE;
