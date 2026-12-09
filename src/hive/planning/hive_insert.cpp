@@ -871,11 +871,11 @@ SinkFinalizeType HiveInsert::Finalize(Pipeline &pipeline, Event &event, ClientCo
 			registered = &created;
 		}
 		// a cancel or timeout during registration would fail the statement with its rows in the table: undo the write
-		// instead. BlockingInterruptCheck: InterruptCheck only looks at the deadline every 256 calls
-		context.BlockingInterruptCheck();
+		// instead.
+		context.InterruptCheck();
 		auto already_existing = catalog.Metastore().BatchCreatePartitions(context, *registered, to_register);
 		CheckExistingPartitionLocations(context, already_existing);
-		context.BlockingInterruptCheck();
+		context.InterruptCheck();
 	} catch (std::exception &ex) {
 		// Undo the INSERT by deleting the files it wrote, so that running it again does not add its rows twice. The
 		// partitions it registered stay, empty: another INSERT may have added rows to them in the meantime.

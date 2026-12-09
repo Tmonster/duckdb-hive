@@ -12,12 +12,11 @@
 
 namespace duckdb {
 
-HiveTransaction::HiveTransaction(HiveCatalog &hive_catalog, TransactionManager &manager, ClientContext &context)
+HiveTransaction::HiveTransaction(HiveCatalog &hive_catalog, TransactionManager &manager, Context &context)
     : Transaction(manager, context), hive_catalog(hive_catalog),
       transaction_state(HiveTransactionState::TRANSACTION_NOT_YET_STARTED) {
 	if (HiveTransactionCache::ConnectionScoped(context)) {
-		auto state =
-		    context.GetContext().GetRegisteredState().GetOrCreate<HiveMetadataCacheState>("hive_metadata_cache");
+		auto state = context.GetRegisteredState().GetOrCreate<HiveMetadataCacheState>("hive_metadata_cache");
 		cache = state->GetCache(hive_catalog.GetName().GetIdentifierName(), hive_catalog.GetAttached().oid);
 	} else {
 		cache = make_shared_ptr<HiveTransactionCache>();
@@ -31,7 +30,7 @@ void HiveTransaction::Start() {
 	transaction_state = HiveTransactionState::TRANSACTION_STARTED;
 }
 
-void HiveTransaction::Commit() {
+void HiveTransaction::Commit(ClientContext &context) {
 	// writes are refused in explicit transactions, so a write still here at a commit is a bug, not a failed
 	// statement: its files may be in the table, so they stay
 	unique_ptr<HiveWrite> write;
@@ -40,21 +39,18 @@ void HiveTransaction::Commit() {
 		write = std::move(hive_write);
 	}
 	if (write) {
-		auto client_context = context.lock();
-		if (client_context) {
-			DUCKDB_LOG_WARNING(*client_context,
-			                   "A write into Hive table '%s.%s' had not completed when its transaction committed; its "
-			                   "files are kept",
-			                   write->database_name, write->table_name);
-		}
+		DUCKDB_LOG_WARNING(context,
+		                   "A write into Hive table '%s.%s' had not completed when its transaction committed; its "
+		                   "files are kept",
+		                   write->database_name, write->table_name);
 	}
 	if (transaction_state == HiveTransactionState::TRANSACTION_STARTED) {
 		transaction_state = HiveTransactionState::TRANSACTION_FINISHED;
 	}
 }
 
-void HiveTransaction::Rollback() {
-	UndoHiveWrite();
+void HiveTransaction::Rollback(ClientContext &context) {
+	UndoHiveWrite(context);
 	if (transaction_state == HiveTransactionState::TRANSACTION_STARTED) {
 		transaction_state = HiveTransactionState::TRANSACTION_FINISHED;
 	}
@@ -88,7 +84,7 @@ void HiveTransaction::CompleteHiveWrite(const string &write_id) {
 	}
 }
 
-void HiveTransaction::UndoHiveWrite() {
+void HiveTransaction::UndoHiveWrite(ClientContext &context) {
 	unique_ptr<HiveWrite> write;
 	{
 		annotated_lock_guard<annotated_mutex> guard(hive_write_lock);
@@ -97,11 +93,7 @@ void HiveTransaction::UndoHiveWrite() {
 	if (!write) {
 		return;
 	}
-	auto client_context = context.lock();
-	if (!client_context) {
-		return;
-	}
-	write->Undo(*client_context, hive_catalog);
+	write->Undo(context, hive_catalog);
 }
 
 idx_t HiveTransactionCache::NextId() {
@@ -130,7 +122,7 @@ void HiveTransactionCache::Invalidate(ClientContext &context, Catalog &catalog) 
 	ClearHiveListingCache(context);
 }
 
-bool HiveTransactionCache::ConnectionScoped(ClientContext &context) {
+bool HiveTransactionCache::ConnectionScoped(Context &context) {
 	Value scope;
 	if (context.TryGetCurrentSetting("hive_metadata_cache_scope", scope) && !scope.IsNull()) {
 		return StringUtil::Lower(StringValue::Get(scope)) == "connection";

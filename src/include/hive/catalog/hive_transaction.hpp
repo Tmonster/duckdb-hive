@@ -36,7 +36,7 @@ public:
 	//! keying remains the safety net for connection states a DETACH cannot reach
 	static void OnDetach(ClientContext &context, Catalog &catalog);
 	//! Whether hive_metadata_cache_scope is 'connection'
-	static bool ConnectionScoped(ClientContext &context);
+	static bool ConnectionScoped(Context &context);
 	//! Clear the cache when the enclosing metastore mutation returns or throws
 	struct InvalidateOnExit {
 		InvalidateOnExit(ClientContext &context, Catalog &catalog) : context(context), catalog(catalog) {
@@ -184,12 +184,12 @@ private:
 //! belongs to a statement that failed, and is undone (UndoHiveWrite).
 class HiveTransaction : public Transaction {
 public:
-	HiveTransaction(HiveCatalog &hive_catalog, TransactionManager &manager, ClientContext &context);
+	HiveTransaction(HiveCatalog &hive_catalog, TransactionManager &manager, Context &context);
 	~HiveTransaction() override;
 
 	void Start();
-	void Commit();
-	void Rollback();
+	void Commit(ClientContext &context);
+	void Rollback(ClientContext &context);
 
 	static HiveTransaction &Get(ClientContext &context, Catalog &catalog);
 
@@ -212,8 +212,8 @@ public:
 	reference_map_t<HiveView, map<string, unique_ptr<ViewCatalogEntry>>> iceberg_views;
 
 private:
-	//! Undo the write if it did not complete (HiveWrite::Undo); nothing is done once the connection is gone
-	void UndoHiveWrite();
+	//! Undo the write if it did not complete (HiveWrite::Undo)
+	void UndoHiveWrite(ClientContext &context);
 
 	HiveTransactionState transaction_state;
 	annotated_mutex hive_write_lock;

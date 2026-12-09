@@ -12,9 +12,9 @@ class HiveTransactionManager : public TransactionManager {
 public:
 	HiveTransactionManager(AttachedDatabase &db_p, HiveCatalog &hive_catalog);
 
-	Transaction &StartTransaction(ClientContext &context) override;
+	Transaction &StartTransaction(Context &context, MetaTransaction &meta_transaction) override;
 	ErrorData CommitTransaction(ClientContext &context, Transaction &transaction) override;
-	void RollbackTransaction(Transaction &transaction) override;
+	void RollbackTransaction(ClientContext &context, Transaction &transaction) override;
 
 	void Checkpoint(ClientContext &context, bool force = false) override;
 

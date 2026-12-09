@@ -199,10 +199,10 @@ string Lower(const string &name) {
 //! An existing file must be a DuckDB database: its header has the magic bytes "DUCK" at offset 8
 void CheckDatabaseFile(const string &path) {
 	LocalFileSystem fs;
-	if (!fs.FileExists(path)) {
+	if (!fs.FileExists(path, nullptr)) {
 		return;
 	}
-	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ, nullptr);
 	char header[12];
 	auto read = fs.Read(*handle, header, sizeof(header));
 	if (read != static_cast<int64_t>(sizeof(header)) || memcmp(header + 8, "DUCK", 4) != 0) {

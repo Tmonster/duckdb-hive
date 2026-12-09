@@ -11,7 +11,7 @@ HiveTransactionManager::HiveTransactionManager(AttachedDatabase &db_p, HiveCatal
     : TransactionManager(db_p), hive_catalog(hive_catalog) {
 }
 
-Transaction &HiveTransactionManager::StartTransaction(ClientContext &context) {
+Transaction &HiveTransactionManager::StartTransaction(Context &context, MetaTransaction &meta_transaction) {
 	auto transaction = make_uniq<HiveTransaction>(hive_catalog, *this, context);
 	transaction->Start();
 	auto &result = *transaction;
@@ -23,7 +23,7 @@ Transaction &HiveTransactionManager::StartTransaction(ClientContext &context) {
 
 ErrorData HiveTransactionManager::CommitTransaction(ClientContext &context, Transaction &transaction) {
 	auto &hive_transaction = transaction.Cast<HiveTransaction>();
-	hive_transaction.Commit();
+	hive_transaction.Commit(context);
 	lock_guard<mutex> l(transaction_lock);
 	transaction_sequence.erase(transaction);
 	transactions.erase(transaction);
@@ -31,9 +31,9 @@ ErrorData HiveTransactionManager::CommitTransaction(ClientContext &context, Tran
 	return ErrorData();
 }
 
-void HiveTransactionManager::RollbackTransaction(Transaction &transaction) {
+void HiveTransactionManager::RollbackTransaction(ClientContext &context, Transaction &transaction) {
 	auto &hive_transaction = transaction.Cast<HiveTransaction>();
-	hive_transaction.Rollback();
+	hive_transaction.Rollback(context);
 	lock_guard<mutex> l(transaction_lock);
 	transaction_sequence.erase(transaction);
 	transactions.erase(transaction);

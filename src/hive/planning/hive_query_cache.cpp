@@ -37,7 +37,7 @@ public:
 	}
 
 	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override {
-		if (!HiveTransactionCache::ConnectionScoped(context)) {
+		if (!HiveTransactionCache::ConnectionScoped(context.GetContext())) {
 			Clear();
 		}
 	}
