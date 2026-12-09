@@ -4,10 +4,10 @@
 
 # A parquet Hive table with ${PARTITIONS} partitions (one per day from 2000-01-01, 10 rows and one file each) in the Hive
 # Metastore of scripts/hive_benchmark (catalog in Postgres, files on the local file system). The data is tiny, so the
-# timings are the metadata: the metastore calls (every partition of the table is fetched per statement), the partition
-# filter and the listing of the partitions read. The load inserts 5000 partitions per statement: DuckDB's partitioned
-# write slows down superlinearly with the number of partitions of one statement. The load skips batches whose first
-# partition exists: `make hive-benchmark-fixture-down` to rebuild the table.
+# timings are the metadata: the metastore calls (a filtered scan fetches the partitions it keeps by name, an unfiltered
+# one all of them), the partition filter and the listing of the partitions read. The load inserts 5000 partitions per
+# statement: DuckDB's partitioned write slows down superlinearly with the number of partitions of one statement. The
+# load skips batches whose first partition exists: `make hive-benchmark-fixture-down` to rebuild the table.
 
 require parquet
 

@@ -129,15 +129,12 @@ bool ReadDiscoveredPartition(ClientContext &context, const HiveRepairTableBindDa
 	partition_directory.clear();
 	for (idx_t k = 0; k < keys.size(); k++) {
 		auto &component = components[k];
-		auto equals = component.find('=');
-		if (equals == string::npos) {
-			return false;
-		}
 		try {
-			if (!StringUtil::CIEquals(HivePartitioning::Unescape(component.substr(0, equals)), keys[k].name)) {
+			string key;
+			string value;
+			if (!ParseHivePartitionComponent(component, key, value) || !StringUtil::CIEquals(key, keys[k].name)) {
 				return false;
 			}
-			auto value = HivePartitioning::Unescape(component.substr(equals + 1));
 			if (value.empty()) {
 				return false;
 			}

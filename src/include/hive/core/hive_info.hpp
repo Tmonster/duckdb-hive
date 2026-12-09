@@ -196,6 +196,14 @@ struct HivePartitionInput {
 	string location;
 };
 
+//! A partition as GetPartitionNames lists it: the name the metastore knows it by and its values
+struct HivePartitionName {
+	string name;
+	vector<string> values;
+	//! False when the name does not tell the values apart: Hive names an empty value as it names NULL
+	bool values_exact = true;
+};
+
 //! A partition of a Hive table as registered in the metastore: the partition values (in partition key order, as
 //! strings) and the location of its data files, which need not follow the <key>=<value> layout
 struct HivePartitionInfo {

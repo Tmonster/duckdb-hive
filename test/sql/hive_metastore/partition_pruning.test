@@ -1,0 +1,279 @@
+# name: test/sql/hive_metastore/partition_pruning.test
+# description: A filter on the partition keys fetches only the partitions it keeps from the metastore, by name
+# group: [hive_metastore]
+
+require parquet
+
+require hive
+
+require-env HIVE_METASTORE_URI
+
+require-env HIVE_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.hms_pruning CASCADE;
+
+statement ok
+CREATE SCHEMA hms.hms_pruning;
+
+statement ok
+CREATE TABLE hms.hms_pruning.t (id INTEGER, k INTEGER, v VARCHAR) PARTITIONED BY (k, v);
+
+# values Hive escapes in partition names, and NULL (the default partition)
+statement ok
+INSERT INTO hms.hms_pruning.t SELECT i, i % 5, ['a', 'b/c', 'x=y', '50%', NULL, 'q''t', 'sp ace', 'ü:*'][i % 8 + 1] FROM range(40) r(i);
+
+# an empty value, which Hive names as it names NULL
+statement ok
+CREATE TABLE hms.hms_pruning.e (id INTEGER, v VARCHAR) PARTITIONED BY (v);
+
+statement ok
+INSERT INTO hms.hms_pruning.e VALUES (1, ''), (2, 'a');
+
+statement ok
+CREATE TABLE hms.hms_pruning.u (id INTEGER, k INTEGER) PARTITIONED BY (k);
+
+statement ok
+INSERT INTO hms.hms_pruning.u SELECT i, i FROM range(5) r(i);
+
+statement ok
+CALL enable_logging('HiveScan');
+
+query II
+SELECT count(*), sum(id) FROM hms.hms_pruning.t WHERE k = 1;
+----
+8	148
+
+# over Thrift the default partitions are fetched while listing: their names do not tell NULL and '' apart
+query IT
+SELECT partitions_read, detail LIKE 'by name: fetched % in 1 requests' FROM duckdb_logs_parsed('HiveScan') WHERE event = 'partitions';
+----
+8	true
+
+query IT
+SELECT id, v FROM hms.hms_pruning.t WHERE v = 'b/c' ORDER BY id;
+----
+1	b/c
+9	b/c
+17	b/c
+25	b/c
+33	b/c
+
+query IT
+SELECT id, v FROM hms.hms_pruning.t WHERE v IN ('x=y', '50%', 'sp ace', 'ü:*') AND k = 2 ORDER BY id;
+----
+2	x=y
+7	ü:*
+22	sp ace
+27	50%
+
+query I
+SELECT list(id ORDER BY id) FROM hms.hms_pruning.t WHERE v IS NULL;
+----
+[4, 12, 20, 28, 36]
+
+query I
+SELECT list(id ORDER BY id) FROM hms.hms_pruning.t WHERE v = 'q''t';
+----
+[5, 13, 21, 29, 37]
+
+query I
+SELECT id FROM hms.hms_pruning.e WHERE v = '';
+----
+1
+
+query I
+SELECT id FROM hms.hms_pruning.e WHERE v IS NULL;
+----
+
+query I
+SELECT list(id ORDER BY id) FROM hms.hms_pruning.e WHERE v <> 'b';
+----
+[1, 2]
+
+query I
+SELECT count(*) FROM hms.hms_pruning.t WHERE k BETWEEN 1 AND 2 AND v <> 'a';
+----
+12
+
+query I
+SELECT count(*) FROM hms.hms_pruning.t WHERE k = 7;
+----
+0
+
+# a filter that needs a data column prunes nothing: all partitions in one request
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM hms.hms_pruning.t WHERE k = 1 OR id = 2;
+----
+9
+
+query T
+SELECT count(*) FROM duckdb_logs_parsed('HiveScan') WHERE event = 'partitions' AND detail LIKE 'by name%';
+----
+0
+
+query I
+SELECT count(*) FROM hms.hms_pruning.t WHERE k >= 0;
+----
+40
+
+# scans of the table with different filters in one query
+statement ok
+CALL truncate_duckdb_logs();
+
+query III
+SELECT a.id, b.id, a.v FROM hms.hms_pruning.t a JOIN hms.hms_pruning.t b USING (v) WHERE a.k = 1 AND b.k = 2 AND v = 'a' ORDER BY ALL;
+----
+16	32	a
+
+query T
+SELECT detail FROM duckdb_logs_parsed('HiveScan') WHERE event = 'partitions' ORDER BY scan_id;
+----
+by name: fetched 1 in 1 requests
+by name: fetched 1 in 1 requests
+
+query II
+SELECT count(*), sum(id) FROM (SELECT id FROM hms.hms_pruning.t WHERE k = 3 UNION ALL SELECT id FROM hms.hms_pruning.t);
+----
+48	944
+
+# a CTE whose references filter differently
+query II
+WITH c AS (SELECT * FROM hms.hms_pruning.t) SELECT (SELECT count(*) FROM c WHERE k = 1), (SELECT count(*) FROM c WHERE k = 4 AND v = 'a');
+----
+8	1
+
+query II
+WITH c AS MATERIALIZED (SELECT * FROM hms.hms_pruning.t WHERE k = 0) SELECT count(*), sum(x.id) FROM c x JOIN c y USING (id);
+----
+8	140
+
+# the partitions fetched in a transaction serve its later statements
+statement ok
+BEGIN;
+
+query I
+SELECT count(*) FROM hms.hms_pruning.t WHERE k = 4;
+----
+8
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM hms.hms_pruning.t WHERE k = 4 AND v = 'a';
+----
+1
+
+query I
+SELECT count(*) FROM hms.hms_pruning.t WHERE k = 4 AND v = 'b/c';
+----
+1
+
+query T
+SELECT detail FROM duckdb_logs_parsed('HiveScan') WHERE event = 'partitions';
+----
+by name: fetched 0 in 0 requests
+by name: fetched 0 in 0 requests
+
+statement ok
+COMMIT;
+
+# the partitions of several tables an unfiltered query reads load concurrently
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), sum(t.id) FROM hms.hms_pruning.t JOIN hms.hms_pruning.u USING (k);
+----
+40	780
+
+query T
+SELECT detail FROM duckdb_logs_parsed('HiveScan') WHERE event = 'prefetch';
+----
+loaded 2 of 2 tables
+
+statement ok
+SET hive_partition_load_parallelism = 1;
+
+query II
+SELECT count(*), sum(t.id) FROM hms.hms_pruning.t JOIN hms.hms_pruning.u USING (k) WHERE t.k < 3;
+----
+24	444
+
+statement ok
+RESET hive_partition_load_parallelism;
+
+# more partitions than one request fetches by name: the requests run concurrently, or one after the other
+statement ok
+CREATE TABLE hms.hms_pruning.many (id INTEGER, k INTEGER) PARTITIONED BY (k);
+
+loop b 0 7
+
+statement ok
+INSERT INTO hms.hms_pruning.many SELECT i, i FROM range({b} * 100, ({b} + 1) * 100) r(i);
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), sum(id) FROM hms.hms_pruning.many WHERE k < 650;
+----
+650	210925
+
+query IT
+SELECT partitions_read, detail FROM duckdb_logs_parsed('HiveScan') WHERE event = 'partitions';
+----
+650	by name: fetched 650 in 3 requests
+
+statement ok
+SET hive_partition_load_parallelism = 1;
+
+query II
+SELECT count(*), sum(id) FROM hms.hms_pruning.many WHERE k % 2 = 0;
+----
+350	122150
+
+statement ok
+RESET hive_partition_load_parallelism;
+
+# a partition dropped after its name was listed is not read
+statement ok
+SET hive_metadata_cache_scope = 'connection';
+
+query I
+SELECT count(*) FROM hms.hms_pruning.u WHERE k = 1;
+----
+1
+
+statement ok con2
+CALL hive_drop_partition('hms.hms_pruning.u', {k: 2});
+
+query I
+SELECT count(*) FROM hms.hms_pruning.u WHERE k = 2;
+----
+0
+
+query I
+SELECT count(*) FROM hms.hms_pruning.u WHERE k IN (2, 3);
+----
+1
+
+statement ok
+RESET hive_metadata_cache_scope;
+
+query I
+SELECT list(k ORDER BY k) FROM hms.hms_pruning.u;
+----
+[0, 1, 3, 4]
+
+statement ok
+DROP SCHEMA hms.hms_pruning CASCADE;

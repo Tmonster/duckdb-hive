@@ -84,6 +84,11 @@ public:
 	                       const HivePartitionDetails &partition, const vector<string> &new_values) override;
 	vector<HivePartitionInfo> GetPartitions(ClientContext &context, const string &database_name,
 	                                        const string &table_name) override;
+	vector<HivePartitionName> GetPartitionNames(ClientContext &context, const string &database_name,
+	                                            const string &table_name) override;
+	unordered_map<string, HivePartitionInfo> GetPartitionsByNames(ClientContext &context, const string &database_name,
+	                                                              const string &table_name,
+	                                                              const vector<HivePartitionName> &partitions) override;
 	vector<HivePartitionInput> BatchCreatePartitions(ClientContext &context, const HiveTableInfo &table,
 	                                                 const vector<HivePartitionInput> &partitions) override;
 

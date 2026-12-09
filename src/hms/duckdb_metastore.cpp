@@ -647,6 +647,38 @@ vector<HivePartitionInfo> DuckDBMetastore::GetPartitions(ClientContext &context,
 	return result;
 }
 
+vector<HivePartitionName> DuckDBMetastore::GetPartitionNames(ClientContext &context, const string &database_name,
+                                                             const string &table_name) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	vector<HivePartitionName> result;
+	for (auto &row : Rows("SELECT part_key, part_values FROM partitions WHERE db_name = $1 AND tbl_name = $2 ORDER BY "
+	                      "create_time, part_key",
+	                      {Value(Lower(database_name)), Value(Lower(table_name))})) {
+		result.push_back(HivePartitionName {StringOf(row[0]), StringsOf(row[1])});
+	}
+	return result;
+}
+
+unordered_map<string, HivePartitionInfo>
+DuckDBMetastore::GetPartitionsByNames(ClientContext &context, const string &database_name, const string &table_name,
+                                      const vector<HivePartitionName> &partitions) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	vector<string> names;
+	for (auto &partition : partitions) {
+		names.push_back(partition.name);
+	}
+	unordered_map<string, HivePartitionInfo> result;
+	for (auto &row : Rows(StringUtil::Format("SELECT part_key, %s FROM partitions WHERE db_name = $1 AND tbl_name = $2 "
+	                                         "AND list_contains($3, part_key)",
+	                                         PARTITION_COLUMNS),
+	                      {Value(Lower(database_name)), Value(Lower(table_name)), StringsValue(names)})) {
+		auto name = StringOf(row[0]);
+		row.erase(row.begin());
+		result.emplace(std::move(name), PartitionFromRow(row));
+	}
+	return result;
+}
+
 bool DuckDBMetastore::InsertPartition(const HiveTableInfo &table, const HivePartitionInput &partition) {
 	if (partition.values.size() != table.partition_keys.size()) {
 		throw InvalidInputException("Partition [%s] of Hive table '%s.%s' has %llu values, the table has %llu "

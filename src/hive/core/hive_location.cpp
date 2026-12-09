@@ -42,6 +42,16 @@ Path HivePartitionDirectory(const vector<string> &keys, const vector<string> &va
 	return result;
 }
 
+bool ParseHivePartitionComponent(const string &component, string &key, string &value) {
+	auto equals = component.find('=');
+	if (equals == string::npos) {
+		return false;
+	}
+	key = HivePartitioning::Unescape(component.substr(0, equals));
+	value = HivePartitioning::Unescape(component.substr(equals + 1));
+	return true;
+}
+
 optional_idx ListedFileSize(const OpenFileInfo &file) {
 	if (!file.extended_info) {
 		return optional_idx();
