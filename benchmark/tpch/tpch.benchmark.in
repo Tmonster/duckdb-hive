@@ -5,9 +5,14 @@
 # TPC-H at scale factor ${SF} generated with dbgen and written with CTAS to parquet Hive tables of the Hive Metastore of
 # scripts/hive_benchmark (catalog in Postgres, files on the local file system). lineitem and orders are partitioned by
 # day on l_shipdate and o_orderdate (about 2500 partitions each), the other tables are unpartitioned. The queries are
-# DuckDB's, unchanged (but Q11, see tpch_q11.benchmark.in): their date filters are partition filters. The local tables are dropped after the load, so the
-# queries read the Hive tables; the cache only keeps a marker table. The load skips tables that already exist in the
-# metastore: `make hive-benchmark-fixture-down` to rebuild them.
+# DuckDB's, unchanged (but Q11, see tpch_q11.benchmark.in): their date filters are partition filters. The local tables
+# are dropped after the load, so the queries read the Hive tables; the cache only keeps a marker table. The load skips
+# tables that already exist in the metastore: `make hive-benchmark-fixture-down` to rebuild them.
+#
+# The load also registers the same files in a metastore kept in a DuckDB file, with the row counts Hive's ANALYZE TABLE
+# records (numRows and COLUMN_STATS_ACCURATE of each partition and unpartitioned table), which DuckDB can not set in a
+# Hive Metastore. The queries read the metastore of the METASTORE parameter: the Hive Metastore (benchmark/tpch/sf10)
+# or that file (benchmark/tpch/sf10_statistics).
 
 include benchmark/tpch/tpch_load.benchmark.in
 

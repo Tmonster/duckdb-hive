@@ -1,0 +1,83 @@
+# name: test/sql/hive_metastore/statistics_accuracy.test
+# description: Distinct counts require a per-column intersection of partition accuracy claims
+# group: [hive_metastore]
+
+require parquet
+
+require hive
+
+require-env HIVE_TEST_CONFIG duckdb
+
+require-env HIVE_METASTORE_URI
+
+require-env HIVE_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.hms_accuracy CASCADE;
+
+statement ok
+CREATE SCHEMA hms.hms_accuracy;
+
+statement ok
+CREATE TABLE hms.hms_accuracy.t (id INTEGER, name VARCHAR, k INTEGER) PARTITIONED BY (k);
+
+statement ok
+INSERT INTO hms.hms_accuracy.t VALUES (1, 'a', 1), (2, 'b', 2), (3, 'c', 3);
+
+statement ok
+DETACH hms;
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS meta;
+
+statement ok
+UPDATE meta.partitions SET parameters = MAP {'COLUMN_STATS_ACCURATE':
+    CASE part_values[1] WHEN '1' THEN '{"COLUMN_STATS":{"id":"true","name":"true"}}'
+    WHEN '2' THEN '{"COLUMN_STATS":{"ID":"true","name":"false"}}'
+    ELSE '{"COLUMN_STATS":{"name":"true"}}' END}
+WHERE db_name = 'hms_accuracy' AND tbl_name = 't';
+
+statement ok
+DETACH meta;
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS hms (TYPE hive);
+
+statement ok
+CALL enable_logging('HiveScan');
+
+query I
+SELECT count(*) FROM hms.hms_accuracy.t WHERE k IN (1, 2) AND name <> 'missing';
+----
+2
+
+query T
+SELECT detail FROM duckdb_logs_parsed('HiveScan') WHERE event = 'distinct_counts';
+----
+0 of 1 columns
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM hms.hms_accuracy.t WHERE k IN (2, 3) AND name <> 'missing';
+----
+2
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('HiveScan') WHERE event = 'distinct_counts';
+----
+0
+
+query III
+WITH c AS NOT MATERIALIZED (SELECT * FROM hms.hms_accuracy.t)
+SELECT (SELECT count(*) FROM c WHERE k = 1), (SELECT count(*) FROM c WHERE k = 2),
+       (SELECT count(*) FROM c WHERE k = 3);
+----
+1	1	1
+
+statement ok
+DROP SCHEMA hms.hms_accuracy CASCADE;

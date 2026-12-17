@@ -555,6 +555,7 @@ void DuckDBMetastore::SetTableLocation(ClientContext &context, const HiveTableIn
 	annotated_lock_guard<annotated_mutex> guard(lock);
 	auto table = bound;
 	table.location = location;
+	HiveBasicStatistics::Withdraw(table.parameters);
 	ReplaceTable(bound, table);
 }
 
@@ -614,6 +615,7 @@ HivePartitionDetails DuckDBMetastore::PartitionFromRow(const vector<Value> &row)
 	partition.serde_parameters = MapOf(row[4]);
 	partition.partition_columns = ColumnsOf(row[5]);
 	partition.parameters = MapOf(row[6]);
+	partition.statistics = HiveBasicStatistics::FromParameters(partition.parameters);
 	return partition;
 }
 
@@ -760,11 +762,59 @@ void DuckDBMetastore::SetPartitionLocation(ClientContext &context, const string 
                                            const string &location) {
 	MetastoreWrite write(context, catalog, "UpdatePartition");
 	annotated_lock_guard<annotated_mutex> guard(lock);
-	if (!Changed("UPDATE partitions SET location = $4 WHERE db_name = $1 AND tbl_name = $2 AND part_key = $3",
+	auto parameters = partition.parameters;
+	HiveBasicStatistics::Withdraw(parameters);
+	if (!Changed("UPDATE partitions SET location = $4, parameters = $5 WHERE db_name = $1 AND tbl_name = $2 AND "
+	             "part_key = $3",
 	             {Value(Lower(database_name)), Value(Lower(table_name)), Value(PartitionKey(partition.values)),
-	              Value(location)})) {
+	              Value(location), ParametersValue(parameters)})) {
 		throw CatalogException("Partition [%s] of Hive table '%s.%s' does not exist",
 		                       StringUtil::Join(partition.values, ", "), database_name, table_name);
+	}
+}
+
+void DuckDBMetastore::WithdrawPartitionStatistics(ClientContext &context, const HiveTableInfo &table,
+                                                  const vector<vector<string>> &partitions) {
+	if (partitions.empty()) {
+		return;
+	}
+	MetastoreWrite write(context, catalog, "UpdatePartition");
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	vector<string> keys;
+	for (auto &values : partitions) {
+		keys.push_back(PartitionKey(values));
+	}
+	auto rows = Rows("SELECT part_key, parameters FROM partitions WHERE db_name = $1 AND tbl_name = $2 "
+	                 "AND list_contains($3, part_key)",
+	                 {Value(Lower(table.schema_name)), Value(Lower(table.name)), StringsValue(keys)});
+	if (rows.size() != keys.size()) {
+		throw CatalogException("Partitions of Hive table '%s.%s' changed while withdrawing statistics",
+		                       table.schema_name, table.name);
+	}
+	vector<Value> updates;
+	for (auto &row : rows) {
+		auto parameters = MapOf(row[1]);
+		auto original_size = parameters.size();
+		HiveBasicStatistics::Withdraw(parameters);
+		if (parameters.size() != original_size) {
+			updates.push_back(Value::STRUCT({{"part_key", row[0]}, {"parameters", ParametersValue(parameters)}}));
+		}
+	}
+	if (updates.empty()) {
+		return;
+	}
+	auto update_type =
+	    LogicalType::STRUCT({{"part_key", LogicalType::VARCHAR},
+	                         {"parameters", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR)}});
+	auto update_count = updates.size();
+	auto updated =
+	    Rows("UPDATE partitions SET parameters = updates.item.parameters "
+	         "FROM (SELECT unnest($3) AS item) updates "
+	         "WHERE db_name = $1 AND tbl_name = $2 AND part_key = updates.item.part_key RETURNING part_key",
+	         {Value(Lower(table.schema_name)), Value(Lower(table.name)), Value::LIST(update_type, std::move(updates))});
+	if (updated.size() != update_count) {
+		throw CatalogException("Partitions of Hive table '%s.%s' changed while withdrawing statistics",
+		                       table.schema_name, table.name);
 	}
 }
 

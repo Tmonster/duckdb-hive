@@ -53,7 +53,9 @@ Hive Metastore of `scripts/hive_benchmark/docker-compose.yml` (catalog in Postgr
 hive-benchmark-fixture`). The runner loads the hive extension from `DUCKDB_BENCHMARK_EXTENSION_DIRECTORY` (see
 `README.md`). Loads use `CREATE TABLE IF NOT EXISTS`, so tables survive between runs until `make
 hive-benchmark-fixture-down`. Write at most a few thousand partitions per statement: DuckDB's partitioned copy slows
-down superlinearly with the number of partitions. `.github/workflows/Regression.yml` compares PR and base timings.
+down superlinearly with the number of partitions. DuckDB can not set partition parameters in a Hive Metastore, so
+`benchmark/tpch/sf10_statistics` reads the TPC-H files through a DuckDB-file metastore whose `partitions` and `tbls`
+the load gives row counts. `.github/workflows/Regression.yml` compares PR and base timings.
 
 ## Architecture
 

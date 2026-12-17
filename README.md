@@ -62,6 +62,43 @@ by-name lookups for metadata operations, but scans conservatively retain the ful
 | `hive_get_table_response`, `hive_get_database_response`, `hive_get_partition_response` | the metastore's objects, as columns and as VARIANT |
 | `hive_scan('s3://root', schema := {...}, partitions := [...])` | a Hive table without a catalog |
 
+## Statistics
+
+The optimizer gets a scan's row count and its columns' distinct counts from the metastore when a writer vouches for
+them, and otherwise samples the files as before (one directory listed and one file opened per table and query, logged as
+the `sample` event of `HiveScan`). Small unpartitioned parquet tables keep the exact counts of their files' footers
+(`hive_footer_statistics_max_files`).
+
+- **Row counts**: `numRows` of the table, or the sum over the partitions a scan reads after pruning, those without one
+  at the average of those with. Trusted when `COLUMN_STATS_ACCURATE` says `BASIC_STATS` is true (Hive, or `true` as
+  Hive before 2.1 wrote it) or, without `COLUMN_STATS_ACCURATE`, with `STATS_GENERATED_VIA_STATS_TASK` set (Trino).
+  `numRows` alone (Hive leaves it when it withdraws the flag), `-1`, a value that is not a count and `0` with a
+  non-zero `totalSize` are not; Spark's `spark.sql.statistics.*` are not read. Nothing is listed for the estimate.
+- **Distinct counts**: from `get_table_statistics_req`, or `get_aggr_stats_for` over the partitions a scan reads (all of
+  which must claim column statistics, and all of which the metastore must find), for the data columns
+  `COLUMN_STATS_ACCURATE` marks accurate in every retained partition: one call per table and partition set per query
+  (logged as `distinct_counts`), none when nothing claims column statistics (Trino's marker vouches for none).
+  Only the distinct count is used: the optimizer relies on
+  min/max and NULL counts to remove filters, which statistics the metastore does not guarantee could make return wrong
+  rows. A metastore without the methods, or one that fails the call, leaves the columns without one. The DuckDB-file
+  metastore records none.
+- **Writes**: an INSERT, `hive_set_table_location` and `hive_set_partition_location` remove `COLUMN_STATS_ACCURATE`,
+  `STATS_GENERATED_VIA_STATS_TASK`, `numRows`, `rawDataSize`, `numFiles` and `totalSize` from the table and from each
+  existing partition they change that claims statistics, as Hive does when it can not update them (a Hive Metastore
+  then recomputes `numFiles` and `totalSize`). Partitions an INSERT adds get none.
+
+These are advisory estimates, not freshness guarantees. In particular, Hive or Spark may remove
+`COLUMN_STATS_ACCURATE` without clearing a Trino marker; a remaining marker can therefore vouch for stale `numRows`.
+Neither file counts nor sizes prove that rows are unchanged. Disable metastore statistics for mixed-writer tables
+unless their writers consistently maintain or withdraw the markers.
+
+INSERT re-fetches the current table and written partitions at finalization, preserving unrelated metadata changes
+made since planning. Thrift's fetch/alter protocol is not a compare-and-swap: concurrent metadata writers must still
+coordinate the final alter operations. Partition withdrawals are batched and fail rather than silently skip a missing
+partition; an escaping mismatch falls back to a lookup by values.
+
+`SET hive_use_metastore_statistics = false` ignores them, e.g. when files are added without the metastore knowing.
+
 ## Building
 
 ```sh
@@ -108,6 +145,11 @@ Postgres JDBC driver, which the Hive image lacks). The files live on the local f
   partitions for TPC-H's, 1800 for TPC-DS's), the dimension tables are unpartitioned. TPC-H's date filters prune at
   plan time; TPC-DS's prune through join filters at run time, so its queries
   over several fact tables (up to six) time the concurrent load of all their partitions.
+- `benchmark/tpch/sf10_statistics`: the same TPC-H queries over the same files, registered by the load in a metastore
+  kept in a DuckDB file (`bench_tpch_sf10_statistics.duckdb` in the warehouse) with the row counts Hive's `ANALYZE
+  TABLE` records: `numRows` and `COLUMN_STATS_ACCURATE` of every partition and unpartitioned table, which DuckDB can not
+  set in a Hive Metastore. Their estimates come from the metastore instead of a sample of the files. There are no
+  column statistics (distinct counts), which only a Hive Metastore returns.
 - `benchmark/many_partitions/10k`, `100k`: a table with 10k or 100k partitions of one tiny file each; point, range,
   IN-list, join-filter and full scans, and `hive_partitions`. The data is tiny, so these time the metadata. The
   `*_date` benchmarks of `100k` read the same files through a second table with a DATE key, its partitions registered

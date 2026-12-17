@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
@@ -65,6 +66,8 @@ private:
 	//! Throws when a partition registration skipped as existing is registered at another location than its files
 	void CheckExistingPartitionLocations(ClientContext &context,
 	                                     const vector<HivePartitionInput> &already_existing) const;
+	//! Withdraw the statistics this write makes stale: of the table, and of the 'written' partitions that existed
+	void WithdrawStatistics(ClientContext &context, const vector<HivePartitionInput> &written) const;
 
 public:
 	//! The target catalog (for partition registration after the file write).

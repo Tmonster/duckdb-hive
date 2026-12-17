@@ -28,6 +28,7 @@
 #include "hive/metastore/hive_metastore.hpp"
 #include "hive/catalog/hive_catalog.hpp"
 #include "hive/catalog/hive_schema_entry.hpp"
+#include "hive/catalog/hive_schema_set.hpp"
 #include "hive/catalog/hive_table.hpp"
 #include "hive/catalog/hive_transaction.hpp"
 #include "hive/core/hive_types.hpp"
@@ -232,8 +233,7 @@ static unique_ptr<Expression> FinishPartitionPath(unique_ptr<BoundCaseExpression
 //! at other locations, which are written to their own location, and the existing partitions whose column types differ
 //! from the table's, which a row may not be written to: files of the table's types in them would not match what the
 //! partition declares. 'planned_locations' receives the location of every existing partition by its metastore values,
-//! and 'partition_directories' receives the directories of the partitions at other locations with their metastore
-//! values.
+//! 'partition_directories' receives the directories of the partitions at other locations with their metastore values.
 static unique_ptr<Expression> CreatePartitionPath(ClientContext &context, optional_ptr<HiveTable> existing_table,
                                                   const HiveTableInfo &table_info, const string &location,
                                                   const vector<Identifier> &names, const vector<LogicalType> &types,
@@ -806,6 +806,31 @@ void HiveInsert::CheckExistingPartitionLocations(ClientContext &context,
 	}
 }
 
+void HiveInsert::WithdrawStatistics(ClientContext &context, const vector<HivePartitionInput> &written) const {
+	// a CREATE TABLE AS starts without statistics
+	auto write = HiveTransaction::Get(context, catalog).FindHiveWrite(write_id);
+	if (write && write->created_table) {
+		return;
+	}
+	HiveTableInfo current;
+	if (!catalog.Metastore().GetTable(context, table_info.schema_name, table_info.name, current)) {
+		throw CatalogException("Table '%s.%s' no longer exists", table_info.schema_name, table_info.name);
+	}
+	if (HiveBasicStatistics::FromParameters(current.parameters).claimed) {
+		catalog.Metastore().UpdateTableParameters(context, current, {}, HiveBasicStatistics::Parameters());
+		// fetched again when next bound
+		auto schema = catalog.GetSchemas().GetCachedEntry(table_info.schema_name);
+		if (schema) {
+			schema->Cast<HiveSchemaEntry>().tables.RemoveEntry(table_info.name);
+		}
+	}
+	vector<vector<string>> stale;
+	for (auto &partition : written) {
+		stale.push_back(partition.values);
+	}
+	catalog.Metastore().WithdrawPartitionStatistics(context, current, stale);
+}
+
 SinkFinalizeType HiveInsert::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                       OperatorSinkFinalizeInput &input) const {
 	auto &state = input.global_state.Cast<HiveInsertGlobalState>();
@@ -815,6 +840,10 @@ SinkFinalizeType HiveInsert::Finalize(Pipeline &pipeline, Event &event, ClientCo
 	}
 	auto &transaction = HiveTransaction::Get(context, catalog);
 	if (table_info.partition_keys.empty() || state.written_files.empty()) {
+		if (!state.written_files.empty()) {
+			// a failure fails the statement, whose rollback deletes the files
+			WithdrawStatistics(context, {});
+		}
 		transaction.CompleteHiveWrite(write_id);
 		RecordWrittenFiles(context, state.written_files);
 		return SinkFinalizeType::READY;
@@ -875,6 +904,7 @@ SinkFinalizeType HiveInsert::Finalize(Pipeline &pipeline, Event &event, ClientCo
 		context.InterruptCheck();
 		auto already_existing = catalog.Metastore().BatchCreatePartitions(context, *registered, to_register);
 		CheckExistingPartitionLocations(context, already_existing);
+		WithdrawStatistics(context, already_existing);
 		context.InterruptCheck();
 	} catch (std::exception &ex) {
 		// Undo the INSERT by deleting the files it wrote, so that running it again does not add its rows twice. The
