@@ -55,7 +55,7 @@ HiveBasicStatistics HiveBasicStatistics::FromParameters(const unordered_map<stri
 		} else {
 			auto claims = StringUtil::ParseJSONMap(accurate->second, true);
 			vouched = StringUtil::CIEquals(claims["BASIC_STATS"], "true");
-			result.column_statistics = !AccurateColumnNames(accurate->second).empty();
+			result.accurate_columns = AccurateColumnNames(accurate->second);
 		}
 	} else if (parameters.count(STATS_GENERATED)) {
 		result.claimed = true;
@@ -78,14 +78,13 @@ HiveBasicStatistics HiveBasicStatistics::FromParameters(const unordered_map<stri
 
 vector<string> HiveBasicStatistics::AccurateColumns(const unordered_map<string, string> &parameters,
                                                     const vector<string> &columns) {
+	return FromParameters(parameters).AccurateColumns(columns);
+}
+
+vector<string> HiveBasicStatistics::AccurateColumns(const vector<string> &columns) const {
 	vector<string> result;
-	auto accurate = parameters.find(COLUMN_STATS_ACCURATE);
-	if (accurate == parameters.end()) {
-		return result;
-	}
-	auto names = AccurateColumnNames(accurate->second);
 	for (auto &column : columns) {
-		for (auto &name : names) {
+		for (auto &name : accurate_columns) {
 			if (StringUtil::CIEquals(column, name)) {
 				result.push_back(column);
 				break;

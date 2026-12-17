@@ -396,7 +396,7 @@ static optional_idx MetastoreRowCount(ClientContext &context, const HiveMultiFil
 		return optional_idx();
 	}
 	if (info.partition_keys.empty()) {
-		return info.statistics.row_count;
+		return HiveBasicStatistics::FromParameters(info.table->Cast<HiveTable>().table_info.parameters).row_count;
 	}
 	auto partitions = info.Partitions(context);
 	auto partition_indexes = hive_list.PartitionIndexes();
@@ -435,18 +435,13 @@ static shared_ptr<const case_insensitive_map_t<idx_t>> MetastoreDistinctCounts(C
 	vector<idx_t> partition_indexes;
 	shared_ptr<const vector<HivePartitionInfo>> partitions;
 	if (info.partition_keys.empty()) {
-		if (!info.statistics.column_statistics) {
-			return nullptr;
-		}
 		columns = HiveBasicStatistics::AccurateColumns(table.parameters, columns);
 	} else {
 		partitions = info.Partitions(context);
 		partition_indexes = *hive_list.PartitionIndexes();
 		// aggregated only over partitions that all claim statistics
 		for (auto partition_index : partition_indexes) {
-			if (!(*partitions)[partition_index].statistics.column_statistics) {
-				return nullptr;
-			}
+			columns = (*partitions)[partition_index].statistics.AccurateColumns(columns);
 		}
 		if (partition_indexes.empty()) {
 			return nullptr;
@@ -455,19 +450,21 @@ static shared_ptr<const case_insensitive_map_t<idx_t>> MetastoreDistinctCounts(C
 	if (columns.empty()) {
 		return nullptr;
 	}
-	auto entry = HiveQueryCache::Get(context)->GetDistinctCounts(info.CacheKey());
-	annotated_lock_guard<annotated_mutex> guard(entry->lock);
-	for (auto &fetched : entry->fetched) {
-		if (fetched.first == partition_indexes) {
-			return fetched.second;
-		}
-	}
-	HiveScanEvent event(info.Describe(), info.scan_id, "distinct_counts");
 	vector<vector<string>> partition_values;
 	if (partitions) {
 		for (auto partition_index : partition_indexes) {
 			partition_values.push_back((*partitions)[partition_index].values);
 		}
+	}
+	auto entry = HiveQueryCache::Get(context)->GetDistinctCounts(info.CacheKey());
+	annotated_lock_guard<annotated_mutex> guard(entry->lock);
+	for (auto &fetched : entry->fetched) {
+		if (fetched.first == partition_values) {
+			return fetched.second;
+		}
+	}
+	HiveScanEvent event(info.Describe(), info.scan_id, "distinct_counts");
+	if (partitions) {
 		event.partitions_read = partition_values.size();
 	}
 	case_insensitive_map_t<idx_t> counts;
@@ -487,7 +484,7 @@ static shared_ptr<const case_insensitive_map_t<idx_t>> MetastoreDistinctCounts(C
 	event.Finish();
 	DUCKDB_LOG(context, HiveScanLogType, event);
 	auto result = make_shared_ptr<const case_insensitive_map_t<idx_t>>(std::move(counts));
-	entry->fetched.emplace_back(std::move(partition_indexes), result);
+	entry->fetched.emplace_back(std::move(partition_values), result);
 	return result;
 }
 
@@ -655,23 +652,15 @@ unique_ptr<BaseStatistics> HivePartitionStatistics(ClientContext &context, Table
 	auto &type = bind_data.columns[input.column_index.GetPrimaryIndex()].type;
 	unique_ptr<BaseStatistics> result;
 	value_set_t distinct_values;
-	auto partitions = info.Partitions(context);
+	// the values as the scan emits them, the same the pruning evaluates
+	auto key_values = info.PartitionKeyValues(context);
+	auto &column = key_values->Column(context, key_index, type);
 	for (auto partition_index : *partition_indexes) {
-		auto &partition = (*partitions)[partition_index];
-		if (key_index >= partition.values.size()) {
-			// The metastore registered the partition with fewer values than the table has keys
-			return nullptr;
-		}
-		Value value;
-		try {
-			// the value as the scan emits it: the hive NULL sentinel mapped to NULL, converted to the column's declared
-			// type. The same call the scan and the pruning use, so none of the three can disagree about a partition
-			value =
-			    HiveTypes::PartitionValue(context, info.partition_keys[key_index], partition.values[key_index], type);
-		} catch (std::exception &) {
+		if (column.failed[partition_index]) {
 			// a value the column's type cannot hold: reading the partition would fail, but planning must not
 			return nullptr;
 		}
+		auto value = column.values.GetValue(partition_index);
 		auto value_stats = BaseStatistics::FromConstant(value);
 		if (!result) {
 			result = value_stats.ToUnique();

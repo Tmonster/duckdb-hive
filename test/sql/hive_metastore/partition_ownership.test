@@ -1,0 +1,83 @@
+# name: test/sql/hive_metastore/partition_ownership.test
+# description: Pruning retains ownership of excluded nested and shared partition locations
+# group: [hive_metastore]
+
+require parquet
+
+require hive
+
+require-env HIVE_METASTORE_URI
+
+require-env HIVE_WAREHOUSE
+
+statement ok
+ATTACH '{HIVE_METASTORE_URI}' AS hms (TYPE hive, DEFAULT_LOCATION '{HIVE_WAREHOUSE}');
+
+statement ok
+DROP SCHEMA IF EXISTS hms.hms_ownership CASCADE;
+
+statement ok
+CREATE SCHEMA hms.hms_ownership;
+
+statement ok
+CREATE TABLE hms.hms_ownership.seed AS SELECT 0 AS id;
+
+statement ok
+CREATE TABLE hms.hms_ownership.nested (id INTEGER, k INTEGER) PARTITIONED BY (k);
+
+statement ok
+COPY (SELECT 10 AS id) TO '{HIVE_WAREHOUSE}/ownership_parent' (FORMAT parquet, PER_THREAD_OUTPUT);
+
+statement ok
+COPY (SELECT 20 AS id) TO '{HIVE_WAREHOUSE}/ownership_parent/child' (FORMAT parquet, PER_THREAD_OUTPUT);
+
+statement ok
+CALL hive_add_partition('hms.hms_ownership.nested', {k: 1}, location := '{HIVE_WAREHOUSE}/ownership_parent');
+
+statement ok
+CALL hive_add_partition('hms.hms_ownership.nested', {k: 2}, location := '{HIVE_WAREHOUSE}/ownership_parent/child');
+
+query II
+SELECT id, k FROM hms.hms_ownership.nested WHERE k = 1 ORDER BY id;
+----
+10	1
+
+query II
+SELECT id, k FROM hms.hms_ownership.nested WHERE k = 2 ORDER BY id;
+----
+20	2
+
+query II
+SELECT id, k FROM hms.hms_ownership.nested WHERE k < 50 ORDER BY id;
+----
+10	1
+20	2
+
+query II
+WITH c AS NOT MATERIALIZED (SELECT * FROM hms.hms_ownership.nested WHERE k = 1)
+SELECT * FROM c UNION ALL SELECT * FROM c;
+----
+10	1
+10	1
+
+statement ok
+CREATE TABLE hms.hms_ownership.shared (id INTEGER, k INTEGER) PARTITIONED BY (k);
+
+statement ok
+CALL hive_add_partition('hms.hms_ownership.shared', {k: 1}, location := '{HIVE_WAREHOUSE}/ownership_parent/child');
+
+statement ok
+CALL hive_add_partition('hms.hms_ownership.shared', {k: 2}, location := '{HIVE_WAREHOUSE}/ownership_parent/child');
+
+statement error
+SELECT id FROM hms.hms_ownership.shared WHERE k = 1;
+----
+registered at the same location
+
+statement error
+SELECT id FROM hms.hms_ownership.shared;
+----
+registered at the same location
+
+statement ok
+DROP SCHEMA hms.hms_ownership CASCADE;

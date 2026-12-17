@@ -4,6 +4,7 @@
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/main/client_context_state.hpp"
 
@@ -15,11 +16,45 @@ class BaseUnionData;
 struct HiveScanInfo;
 struct HiveTableSample;
 
+//! The values of one partition key of a partition list, read as one type (HiveTypes::PartitionValues)
+struct HivePartitionKeyColumn {
+	HivePartitionKeyColumn(idx_t key_index, const LogicalType &type, idx_t count)
+	    : key_index(key_index), values(type, count) {
+	}
+
+	idx_t key_index;
+	//! One row per partition of the list
+	Vector values;
+	//! The partitions whose value the type can't hold
+	vector<bool> failed;
+};
+
+//! The partition key values of a partition list as typed columns, each converted once for every scan, filter and
+//! statistic of the running query
+class HivePartitionKeyValues {
+public:
+	HivePartitionKeyValues(shared_ptr<const vector<HivePartitionInfo>> partitions, vector<string> partition_keys);
+
+	const HivePartitionKeyColumn &Column(ClientContext &context, idx_t key_index, const LogicalType &type);
+	//! HiveTypes::PartitionValue of the partition's value of the key
+	Value GetValue(ClientContext &context, idx_t partition_index, idx_t key_index, const LogicalType &type);
+	//! The error HiveTypes::PartitionValue throws for the partition's value of the key
+	InvalidInputException CastError(idx_t partition_index, const HivePartitionKeyColumn &column) const;
+
+private:
+	shared_ptr<const vector<HivePartitionInfo>> partitions;
+	vector<string> partition_keys;
+	annotated_mutex lock;
+	vector<unique_ptr<HivePartitionKeyColumn>> columns DUCKDB_GUARDED_BY(lock);
+};
+
 //! What the metastore said about a table the running query scans
 struct HiveTableEntry {
 	annotated_mutex lock;
 	//! Null until a scan of a partitioned table first needs them (HivePartitionCache)
 	shared_ptr<const vector<HivePartitionInfo>> partitions DUCKDB_GUARDED_BY(lock);
+	//! Null until a scan first prunes the table's partitions before a cache holds them all
+	shared_ptr<HivePartitionsByName> by_name DUCKDB_GUARDED_BY(lock);
 };
 
 //! The sample of a table, measured once per query for every scan of the table
@@ -42,8 +77,8 @@ struct HiveFooterEntry {
 //! that read the same partitions
 struct HiveDistinctCountEntry {
 	annotated_mutex lock;
-	//! The partitions read (indexes into the table's, none for an unpartitioned table) and the counts by column
-	vector<pair<vector<idx_t>, shared_ptr<const case_insensitive_map_t<idx_t>>>> fetched DUCKDB_GUARDED_BY(lock);
+	vector<pair<vector<vector<string>>, shared_ptr<const case_insensitive_map_t<idx_t>>>>
+	    fetched DUCKDB_GUARDED_BY(lock);
 };
 
 //! A directory's recursive listing, fetched a page at a time as it is read
@@ -97,6 +132,10 @@ public:
 	                                              bool cache_in_connection = false);
 	//! The id of the next scan bound in this query, starting at 1
 	idx_t NextScanId();
+	//! The partition key values of 'partitions', shared by every scan of the list in this query
+	shared_ptr<HivePartitionKeyValues>
+	GetPartitionKeyValues(const shared_ptr<const vector<HivePartitionInfo>> &partitions,
+	                      const vector<string> &partition_keys);
 
 private:
 	HivePartitionCache partitions;
@@ -106,6 +145,8 @@ private:
 	unordered_map<string, shared_ptr<HiveTableSampleEntry>> samples DUCKDB_GUARDED_BY(lock);
 	unordered_map<string, shared_ptr<HiveFooterEntry>> footers DUCKDB_GUARDED_BY(lock);
 	unordered_map<string, shared_ptr<HiveDistinctCountEntry>> distinct_counts DUCKDB_GUARDED_BY(lock);
+	unordered_map<const vector<HivePartitionInfo> *, shared_ptr<HivePartitionKeyValues>>
+	    partition_key_values DUCKDB_GUARDED_BY(lock);
 	idx_t scan_count DUCKDB_GUARDED_BY(lock) = 0;
 };
 

@@ -53,6 +53,12 @@ EXPLAIN (FORMAT JSON) SELECT * FROM hms.hms_stats.t;
 ----
 physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"123456".*
 
+query II
+EXPLAIN (FORMAT JSON) WITH c AS NOT MATERIALIZED (SELECT * FROM hms.hms_stats.t)
+SELECT * FROM c UNION ALL SELECT * FROM c;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"123456".*"Estimated Cardinality":\s*"123456".*
+
 # nothing is listed or opened for the estimate
 query I
 SELECT count(*) FROM duckdb_logs_parsed('HiveScan') WHERE event = 'sample';
@@ -138,6 +144,55 @@ physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"123456".*
 
 statement ok
 RESET hive_footer_statistics_max_files;
+
+statement ok
+CREATE TABLE hms.hms_stats.concurrent (id INTEGER) WITH (format = 'csv');
+
+statement ok
+ALTER TABLE hms.hms_stats.concurrent SET ("numRows" = '10000', "STATS_GENERATED_VIA_STATS_TASK" = 'true');
+
+statement ok
+PREPARE append_concurrent AS INSERT INTO hms.hms_stats.concurrent (id) VALUES (1);
+
+statement ok con2
+ALTER TABLE hms.hms_stats.concurrent ADD COLUMN extra INTEGER;
+
+statement ok con2
+ALTER TABLE hms.hms_stats.concurrent SET ("owner" = 'other-client');
+
+statement ok
+EXECUTE append_concurrent;
+
+query T
+SELECT column_name FROM duckdb_columns() WHERE database_name = 'hms' AND schema_name = 'hms_stats'
+AND table_name = 'concurrent' ORDER BY column_index;
+----
+id
+extra
+
+query TT
+SELECT parameters['owner'], map_contains(parameters, 'numRows') FROM hive_get_table_response('hms.hms_stats.concurrent');
+----
+other-client	false
+
+statement ok
+PREPARE append_again AS INSERT INTO hms.hms_stats.concurrent (id) VALUES (2);
+
+statement ok con2
+ALTER TABLE hms.hms_stats.concurrent SET ("numRows" = '9000', "STATS_GENERATED_VIA_STATS_TASK" = 'true');
+
+statement ok
+EXECUTE append_again;
+
+query I
+SELECT map_contains(parameters, 'numRows') FROM hive_get_table_response('hms.hms_stats.concurrent');
+----
+false
+
+query I
+SELECT count(*) FROM hms.hms_stats.concurrent;
+----
+2
 
 # moving a table withdraws them too
 statement ok

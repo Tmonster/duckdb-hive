@@ -153,6 +153,28 @@ physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"1000".*
 
 endloop
 
+statement ok
+ALTER TABLE hms.part_stats.u SET ("numRows" = '5000', "STATS_GENERATED_VIA_STATS_TASK" = 'true');
+
+statement ok
+ALTER TABLE hms.part_stats.u RESET ("COLUMN_STATS_ACCURATE");
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.part_stats.u;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"5000".*
+
+statement ok
+SET hive_use_metastore_statistics = false;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM hms.part_stats.u;
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"1000".*
+
+statement ok
+RESET hive_use_metastore_statistics;
+
 # no rows and no size: an empty table, which the plan shows as one row
 statement ok
 ALTER TABLE hms.part_stats.u SET ("numRows" = '0', "totalSize" = '0', "COLUMN_STATS_ACCURATE" = '{"BASIC_STATS":"true"}');

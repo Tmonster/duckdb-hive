@@ -233,15 +233,13 @@ static unique_ptr<Expression> FinishPartitionPath(unique_ptr<BoundCaseExpression
 //! at other locations, which are written to their own location, and the existing partitions whose column types differ
 //! from the table's, which a row may not be written to: files of the table's types in them would not match what the
 //! partition declares. 'planned_locations' receives the location of every existing partition by its metastore values,
-//! 'partition_directories' receives the directories of the partitions at other locations with their metastore
-//! values, and 'partitions_with_statistics' the values of those that claim statistics.
+//! 'partition_directories' receives the directories of the partitions at other locations with their metastore values.
 static unique_ptr<Expression> CreatePartitionPath(ClientContext &context, optional_ptr<HiveTable> existing_table,
                                                   const HiveTableInfo &table_info, const string &location,
                                                   const vector<Identifier> &names, const vector<LogicalType> &types,
                                                   const vector<idx_t> &partition_columns,
                                                   map<vector<string>, string> &planned_locations,
-                                                  unordered_map<string, vector<string>> &partition_directories,
-                                                  set<vector<string>> &partitions_with_statistics) {
+                                                  unordered_map<string, vector<string>> &partition_directories) {
 	FunctionBinder function_binder(context);
 	vector<unique_ptr<Expression>> components;
 	for (idx_t i = 0; i < partition_columns.size(); i++) {
@@ -275,9 +273,6 @@ static unique_ptr<Expression> CreatePartitionPath(ClientContext &context, option
 	vector<pair<string, vector<string>>> custom_directories;
 	for (auto &partition : partitions) {
 		planned_locations.emplace(partition.values, partition.location);
-		if (partition.statistics.claimed) {
-			partitions_with_statistics.insert(partition.values);
-		}
 		if (partition.values.size() != partition_columns.size()) {
 			throw InvalidInputException("Partition [%s] of Hive table '%s' has %d values, but the table has %d "
 			                            "partition keys",
@@ -616,16 +611,15 @@ void HiveInsert::PlanWrite(ClientContext &context, PhysicalPlanGenerator &planne
 	copy.filename_pattern.SetFilenamePattern(write_id + "_{uuid}");
 	map<vector<string>, string> planned_locations;
 	unordered_map<string, vector<string>> partition_directories;
-	set<vector<string>> partitions_with_statistics;
 	if (!partition_columns.empty()) {
 		copy.file_path = location;
 		copy.partition_output = true;
 		copy.partition_columns = partition_columns;
 		copy.write_partition_columns = false;
 		copy.hive_file_pattern = true;
-		copy.partition_path_expression = CreatePartitionPath(context, existing_table, table_info, location, copy_names,
-		                                                     copy_types, partition_columns, planned_locations,
-		                                                     partition_directories, partitions_with_statistics);
+		copy.partition_path_expression =
+		    CreatePartitionPath(context, existing_table, table_info, location, copy_names, copy_types,
+		                        partition_columns, planned_locations, partition_directories);
 		// with partitioned output the copy must not initialize a single (partition-less) output file
 		copy.write_empty_file = true;
 		copy.per_thread_output = false;
@@ -645,7 +639,6 @@ void HiveInsert::PlanWrite(ClientContext &context, PhysicalPlanGenerator &planne
 
 	insert.planned_locations = std::move(planned_locations);
 	insert.partition_directories = std::move(partition_directories);
-	insert.partitions_with_statistics = std::move(partitions_with_statistics);
 	insert.write_id = std::move(write_id);
 	insert.children.push_back(copy);
 }
@@ -819,8 +812,12 @@ void HiveInsert::WithdrawStatistics(ClientContext &context, const vector<HivePar
 	if (write && write->created_table) {
 		return;
 	}
-	if (HiveBasicStatistics::FromParameters(table_info.parameters).claimed) {
-		catalog.Metastore().UpdateTableParameters(context, table_info, {}, HiveBasicStatistics::Parameters());
+	HiveTableInfo current;
+	if (!catalog.Metastore().GetTable(context, table_info.schema_name, table_info.name, current)) {
+		throw CatalogException("Table '%s.%s' no longer exists", table_info.schema_name, table_info.name);
+	}
+	if (HiveBasicStatistics::FromParameters(current.parameters).claimed) {
+		catalog.Metastore().UpdateTableParameters(context, current, {}, HiveBasicStatistics::Parameters());
 		// fetched again when next bound
 		auto schema = catalog.GetSchemas().GetCachedEntry(table_info.schema_name);
 		if (schema) {
@@ -829,11 +826,9 @@ void HiveInsert::WithdrawStatistics(ClientContext &context, const vector<HivePar
 	}
 	vector<vector<string>> stale;
 	for (auto &partition : written) {
-		if (partitions_with_statistics.count(partition.values)) {
-			stale.push_back(partition.values);
-		}
+		stale.push_back(partition.values);
 	}
-	catalog.Metastore().WithdrawPartitionStatistics(context, table_info, stale);
+	catalog.Metastore().WithdrawPartitionStatistics(context, current, stale);
 }
 
 SinkFinalizeType HiveInsert::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
@@ -878,13 +873,13 @@ SinkFinalizeType HiveInsert::Finalize(Pipeline &pipeline, Event &event, ClientCo
 		}
 		auto first = components.size() - keys.size();
 		for (idx_t i = 0; i < keys.size(); i++) {
-			auto &component = components[first + i];
-			auto equals = component.find('=');
-			if (equals == string::npos ||
-			    !StringUtil::CIEquals(HivePartitioning::Unescape(component.substr(0, equals)), keys[i].name)) {
+			string key;
+			string value;
+			if (!ParseHivePartitionComponent(components[first + i], key, value) ||
+			    !StringUtil::CIEquals(key, keys[i].name)) {
 				throw InternalException("Written file '%s' has no value for partition key '%s'", file, keys[i].name);
 			}
-			partition.values.push_back(HivePartitioning::Unescape(component.substr(equals + 1)));
+			partition.values.push_back(std::move(value));
 		}
 		partitions.emplace(directory, std::move(partition));
 	}

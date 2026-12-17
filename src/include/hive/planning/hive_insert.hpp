@@ -78,8 +78,6 @@ public:
 	map<vector<string>, string> planned_locations;
 	//! The directories of existing partitions not laid out as <key=value>, with their metastore values.
 	unordered_map<string, vector<string>> partition_directories;
-	//! The metastore values of the existing partitions whose parameters claim statistics
-	set<vector<string>> partitions_with_statistics;
 	//! Names the files of this write, and its entry in the Hive transaction
 	string write_id;
 };

@@ -99,6 +99,15 @@ public:
 	case_insensitive_map_t<idx_t> GetDistinctCounts(ClientContext &context, const HiveTableInfo &table,
 	                                                const vector<string> &columns,
 	                                                const vector<vector<string>> &partitions) override;
+	vector<HivePartitionName> GetPartitionNames(ClientContext &context, const string &database_name,
+	                                            const string &table_name) override;
+	unordered_map<string, HivePartitionInfo> GetPartitionsByNames(ClientContext &context, const string &database_name,
+	                                                              const string &table_name,
+	                                                              const vector<HivePartitionName> &partitions) override;
+	//! Each call takes its own connection
+	bool ConcurrentCalls() const override {
+		return true;
+	}
 	vector<HivePartitionInput> BatchCreatePartitions(ClientContext &context, const HiveTableInfo &table,
 	                                                 const vector<HivePartitionInput> &partitions) override;
 
