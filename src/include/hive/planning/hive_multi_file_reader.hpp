@@ -15,6 +15,7 @@
 
 namespace duckdb {
 class ExpressionFilter;
+class HivePartitionKeyValues;
 
 //! Everything a Hive table scan knows before any data file is opened: the table schema as the metastore defines it, the
 //! partitions the metastore lists (values and locations) and the data files of every partition
@@ -94,7 +95,8 @@ struct HiveScanInfo : public TableFunctionInfo {
 	//! use and shared with every scan of the table in the query. Never replaced once set, so indexes into it stay valid
 	shared_ptr<const vector<HivePartitionInfo>> Partitions(ClientContext &context) const;
 	bool PartitionsLoaded() const;
-	//! 'unfetched' are the table's partitions pruned before they were fetched, which Partitions() leaves out
+	//! The partition key values of Partitions() as typed columns, shared with every scan of the table in the query
+	shared_ptr<HivePartitionKeyValues> PartitionKeyValues(ClientContext &context) const;
 	void SetPartitions(vector<HivePartitionInfo> partitions_p, idx_t unfetched = 0) const;
 	void SetPartitions(shared_ptr<const vector<HivePartitionInfo>> partitions_p, idx_t unfetched = 0) const;
 	idx_t UnfetchedPartitions() const;

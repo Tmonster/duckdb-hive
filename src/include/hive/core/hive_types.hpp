@@ -1,11 +1,13 @@
 #pragma once
 
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/value.hpp"
 
 namespace duckdb {
 class ClientContext;
+struct HivePartitionInfo;
 
 //! Conversion between Hive type strings and DuckDB logical types
 struct HiveTypes {
@@ -20,6 +22,13 @@ struct HiveTypes {
 	//! not 'a b'. Throws if the value can't be cast to the key's type.
 	static Value PartitionValue(ClientContext &context, const string &key, const string &str_value,
 	                            const LogicalType &type);
+	//! PartitionValue of key 'key_index' of every partition, into 'result' (one row per partition). A value that can't
+	//! be cast, or a partition without a value for the key, is NULL there and set in 'failed'.
+	static void PartitionValues(ClientContext &context, const vector<HivePartitionInfo> &partitions, idx_t key_index,
+	                            Vector &result, vector<bool> &failed);
+	//! The error PartitionValue throws for a value that can't be cast
+	static InvalidInputException PartitionValueError(const string &key, const string &str_value,
+	                                                 const LogicalType &type);
 	//! Whether PartitionValue reads the value the metastore stores as NULL: Hive's default partition name, and for a
 	//! non-string key the spellings a NULL arrives as
 	static bool PartitionValueIsNull(const string &str_value, const LogicalType &type);
