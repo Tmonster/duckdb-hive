@@ -1,5 +1,6 @@
 #include "hive/planning/hive_multi_file_reader.hpp"
 #include "hive/core/hive_location.hpp"
+#include "hive/planning/hive_partition_pruner.hpp"
 #include "hive/planning/hive_query_cache.hpp"
 #include "hive/planning/stats/hive_stats.hpp"
 #include "hive/core/hive_log_types.hpp"
@@ -106,6 +107,10 @@ shared_ptr<const vector<HivePartitionInfo>> HiveScanInfo::Partitions(ClientConte
 		}
 	}
 	return partitions;
+}
+
+shared_ptr<HivePartitionKeyValues> HiveScanInfo::PartitionKeyValues(ClientContext &context) const {
+	return HiveQueryCache::Get(context)->GetPartitionKeyValues(Partitions(context), partition_keys);
 }
 
 bool HiveScanInfo::PartitionsLoaded() const {
@@ -1446,10 +1451,11 @@ struct PartitionKeyProjection {
 	idx_t partition_key_index;
 };
 
-//! Replace references to partition columns of the scanned table by the partition's values
-static void ReplacePartitionColumnRefs(ClientContext &context, unique_ptr<Expression> &expr, TableIndex table_index,
-                                       const vector<PartitionKeyProjection> &projections, const HiveScanInfo &info,
-                                       const HivePartitionInfo &partition) {
+//! Replace references to partition columns of the scanned table by 'replace' of their key and type
+static void
+ReplacePartitionColumnRefs(unique_ptr<Expression> &expr, TableIndex table_index,
+                           const vector<PartitionKeyProjection> &projections,
+                           const std::function<unique_ptr<Expression>(idx_t, const LogicalType &)> &replace) {
 	if (expr->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
 		auto &colref = expr->Cast<BoundColumnRefExpression>();
 		if (colref.Binding().table_index != table_index) {
@@ -1457,65 +1463,35 @@ static void ReplacePartitionColumnRefs(ClientContext &context, unique_ptr<Expres
 		}
 		auto column_index = colref.Binding().column_index.GetIndex();
 		for (auto &projection : projections) {
-			if (projection.projected_column_index != column_index) {
-				continue;
+			if (projection.projected_column_index == column_index) {
+				expr = replace(projection.partition_key_index, colref.GetReturnType());
+				return;
 			}
-			auto &key = info.partition_keys[projection.partition_key_index];
-			auto &partition_value = partition.values[projection.partition_key_index];
-			auto value = HiveTypes::PartitionValue(context, key, partition_value, colref.GetReturnType());
-			expr = make_uniq<BoundConstantExpression>(std::move(value));
-			return;
 		}
 		return;
 	}
 	ExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<Expression> &child) {
-		ReplacePartitionColumnRefs(context, child, table_index, projections, info, partition);
+		ReplacePartitionColumnRefs(child, table_index, projections, replace);
 	});
 }
 
-//! The partitions among 'candidates' that no filter rules out, each filter evaluated with the partition's values in
-//! place of its partition columns. A filter that needs data columns is skipped. 'decided_filters' are those true of
-//! every partition kept.
-static vector<idx_t> PartitionsToRead(ClientContext &context, const HiveScanInfo &info,
-                                      const vector<HivePartitionInfo> &partitions, const vector<idx_t> &candidates,
-                                      TableIndex table_index, const vector<PartitionKeyProjection> &projections,
-                                      const vector<unique_ptr<Expression>> &filters,
-                                      unordered_set<idx_t> &pruning_filters, unordered_set<idx_t> &decided_filters) {
-	vector<idx_t> kept;
-	vector<idx_t> true_in_kept(filters.size(), 0);
-	for (auto partition_index : candidates) {
-		auto &partition = partitions[partition_index];
-		bool keep = true;
-		vector<idx_t> true_here;
-		for (idx_t filter_index = 0; filter_index < filters.size(); filter_index++) {
-			auto filter_copy = filters[filter_index]->Copy();
-			ReplacePartitionColumnRefs(context, filter_copy, table_index, projections, info, partition);
-			Value result;
-			if (!filter_copy->IsScalar() || !filter_copy->IsFoldable() ||
-			    !ExpressionExecutor::TryEvaluateScalar(context, *filter_copy, result)) {
-				// needs the data columns, can not decide here
-				continue;
-			}
-			if (result.IsNull() || !result.GetValue<bool>()) {
-				keep = false;
-				pruning_filters.insert(filter_index);
-				break;
-			}
-			true_here.push_back(filter_index);
-		}
-		if (keep) {
-			kept.push_back(partition_index);
-			for (auto filter_index : true_here) {
-				true_in_kept[filter_index]++;
-			}
-		}
+//! Add 'filters' to 'pruner', their partition columns read from its key columns. A filter that needs more than the
+//! partition values (data columns, a volatile function) decides nothing.
+static void AddPartitionFilters(HivePartitionPruner &pruner, TableIndex table_index,
+                                const vector<PartitionKeyProjection> &projections,
+                                const vector<unique_ptr<Expression>> &filters) {
+	for (auto &filter : filters) {
+		auto folded = filter->Copy();
+		ReplacePartitionColumnRefs(folded, table_index, projections, [](idx_t, const LogicalType &type) {
+			return make_uniq<BoundConstantExpression>(Value(type));
+		});
+		auto key_filter = filter->Copy();
+		ReplacePartitionColumnRefs(key_filter, table_index, projections, [&](idx_t key_index, const LogicalType &type) {
+			return make_uniq<BoundReferenceExpression>(type, pruner.KeyColumn(key_index, type));
+		});
+		pruner.AddFilter(std::move(key_filter),
+		                 folded->IsScalar() && folded->IsFoldable() && folded->GetReturnType() == LogicalType::BOOLEAN);
 	}
-	for (idx_t filter_index = 0; filter_index < filters.size(); filter_index++) {
-		if (!kept.empty() && true_in_kept[filter_index] == kept.size()) {
-			decided_filters.insert(filter_index);
-		}
-	}
-	return kept;
 }
 
 //! Which projected columns ('column_ids' into 'column_names') are partition keys
@@ -1536,9 +1512,9 @@ static vector<PartitionKeyProjection> PartitionKeyProjections(const HiveScanInfo
 }
 
 static void AddPruningFiltersToExtraInfo(ExtraOperatorInfo &extra_info, const vector<unique_ptr<Expression>> &filters,
-                                         const unordered_set<idx_t> &pruning_filters) {
+                                         const vector<bool> &pruning_filters) {
 	for (idx_t filter_index = 0; filter_index < filters.size(); filter_index++) {
-		if (pruning_filters.find(filter_index) == pruning_filters.end()) {
+		if (!pruning_filters[filter_index]) {
 			continue;
 		}
 		if (!extra_info.file_filters.empty()) {
@@ -1602,18 +1578,17 @@ unique_ptr<MultiFileList> HiveMultiFileReader::ComplexFilterPushdown(ClientConte
 	// rows the pruning already narrowed down).
 	// first use of the partitions: loaded here, with the filters known
 	auto candidates = hive_list.PartitionIndexes();
-	auto partitions = info.Partitions(context);
-	unordered_set<idx_t> pruning_filters;
-	unordered_set<idx_t> decided_filters;
-	auto kept = PartitionsToRead(context, info, *partitions, *candidates, pushdown_info.table_index, projections,
-	                             filters, pruning_filters, decided_filters);
-	AddPruningFiltersToExtraInfo(pushdown_info.extra_info, filters, pruning_filters);
+	HivePartitionPruner pruner(HivePartitionFilterMode::FOLD);
+	AddPartitionFilters(pruner, pushdown_info.table_index, projections, filters);
+	auto pruned = pruner.Prune(context, *info.PartitionKeyValues(context), *candidates);
+	auto &kept = pruned.kept;
+	AddPruningFiltersToExtraInfo(pushdown_info.extra_info, filters, pruned.pruning);
 	if (!pushdown_info.extra_info.total_files.IsValid()) {
 		pushdown_info.extra_info.file_filter_expressions = vector<unique_ptr<Expression>>();
 	}
 	vector<unique_ptr<Expression>> remaining_filters;
 	for (idx_t filter_index = 0; filter_index < filters.size(); filter_index++) {
-		if (decided_filters.find(filter_index) == decided_filters.end()) {
+		if (!pruned.decided[filter_index]) {
 			remaining_filters.push_back(std::move(filters[filter_index]));
 		} else {
 			RetainFileFilter(pushdown_info, std::move(filters[filter_index]));
@@ -1631,17 +1606,25 @@ unique_ptr<MultiFileList> HiveMultiFileReader::ComplexFilterPushdown(ClientConte
 	return std::move(result);
 }
 
+//! The expression ExpressionFilter::EvaluateWithConstant evaluates: optional filters replaced by the filter they wrap
+static unique_ptr<Expression> WithoutOptionalFilters(const Expression &expr) {
+	if (ExpressionFilter::IsRootOptionalExpression(expr)) {
+		auto child = ExpressionFilter::GetOptionalFilterChild(expr);
+		return child ? WithoutOptionalFilters(*child) : make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	}
+	auto result = expr.Copy();
+	ExpressionIterator::EnumerateChildren(
+	    *result, [&](unique_ptr<Expression> &child) { child = WithoutOptionalFilters(*child); });
+	return result;
+}
+
 unique_ptr<MultiFileList> HiveMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &info) const {
 	auto &scan = *scan_info;
 	if (scan.partition_keys.empty() || !info.filters.HasFilters()) {
 		return nullptr;
 	}
-	struct PartitionKeyFilter {
-		const ExpressionFilter &filter;
-		idx_t partition_key_index;
-		const LogicalType &type;
-	};
-	vector<PartitionKeyFilter> key_filters;
+	// join filters are optional filters, which pass every row as expressions: evaluate the filter they wrap instead
+	HivePartitionPruner pruner(HivePartitionFilterMode::TABLE_FILTER);
 	for (auto &entry : info.filters) {
 		auto primary_index = info.column_indexes[entry.GetIndex()].GetPrimaryIndex();
 		if (IsVirtualColumn(primary_index)) {
@@ -1653,31 +1636,17 @@ unique_ptr<MultiFileList> HiveMultiFileList::DynamicFilterPushdown(MultiFileDyna
 		}
 		auto &filter =
 		    ExpressionFilter::GetExpressionFilter(entry.Filter(), "HiveMultiFileList::DynamicFilterPushdown");
-		key_filters.push_back({filter, key_index, info.column_types[primary_index]});
+		auto &type = info.column_types[primary_index];
+		auto column = pruner.KeyColumn(key_index, type);
+		pruner.AddFilter(ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
+		    WithoutOptionalFilters(*filter.expr),
+		    [&](const BoundReferenceExpression &reference) { return reference.WithIndex(column); }));
 	}
-	if (key_filters.empty()) {
+	if (pruner.FilterCount() == 0) {
 		return nullptr;
 	}
-	// join filters are optional filters, which fold to true as expressions: evaluate the filter they wrap instead
 	auto candidates = PartitionIndexes();
-	auto partitions = scan.Partitions(info.context);
-	vector<idx_t> kept;
-	for (auto partition_index : *candidates) {
-		auto &partition = (*partitions)[partition_index];
-		bool keep = true;
-		for (auto &key_filter : key_filters) {
-			auto &key = scan.partition_keys[key_filter.partition_key_index];
-			auto value = HiveTypes::PartitionValue(info.context, key, partition.values[key_filter.partition_key_index],
-			                                       key_filter.type);
-			if (!key_filter.filter.EvaluateWithConstant(info.context, value)) {
-				keep = false;
-				break;
-			}
-		}
-		if (keep) {
-			kept.push_back(partition_index);
-		}
-	}
+	auto kept = pruner.Prune(info.context, *scan.PartitionKeyValues(info.context), *candidates).kept;
 	if (kept.size() == candidates->size()) {
 		return nullptr;
 	}
@@ -1731,8 +1700,10 @@ void HiveMultiFileReader::FinalizeBind(MultiFileReaderData &reader_data, const M
 		local_names.insert(local_column.name.GetIdentifierName());
 	}
 	optional_ptr<const HivePartitionInfo> partition;
+	idx_t partition_index = 0;
 	if (!info.partition_keys.empty()) {
-		partition = &info.GetPartitionOfFile(reader_data.reader->GetFileName());
+		partition_index = info.GetPartitionIndexOfFile(reader_data.reader->GetFileName());
+		partition = &(*info.Partitions(context))[partition_index];
 		vector<idx_t> data_columns;
 		for (auto &column_id : global_column_ids) {
 			if (column_id.IsVirtualColumn()) {
@@ -1779,8 +1750,8 @@ void HiveMultiFileReader::FinalizeBind(MultiFileReaderData &reader_data, const M
 		auto key_index = info.GetPartitionKeyIndex(name);
 		if (key_index != DConstants::INVALID_INDEX) {
 			// a partition column is a constant: the value the metastore stores for the file's partition
-			auto &key = info.partition_keys[key_index];
-			auto value = HiveTypes::PartitionValue(context, key, partition->values[key_index], global_column.type);
+			auto value =
+			    info.PartitionKeyValues(context)->GetValue(context, partition_index, key_index, global_column.type);
 			reader_data.constant_map.Add(MultiFileGlobalIndex(i), std::move(value));
 			continue;
 		}
