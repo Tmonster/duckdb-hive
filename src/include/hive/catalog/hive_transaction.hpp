@@ -19,6 +19,7 @@
 
 namespace duckdb {
 class HiveCatalog;
+class HivePartitionsByName;
 class HiveSchemaEntry;
 class HiveView;
 class ViewCatalogEntry;
@@ -66,10 +67,12 @@ public:
 		}
 		return Resolve(*entry, load);
 	}
+	shared_ptr<HivePartitionsByName> GetPartitionsByName(const string &database_name, const string &table_name);
 	void Clear() {
 		annotated_lock_guard<annotated_mutex> guard(lock);
 		tables.clear();
 		partitions.clear();
+		partitions_by_name.clear();
 		listed_sets.clear();
 	}
 	//! Tells cache instances apart (monotonic, never reused): a bulk table fetch warms each instance at most once
@@ -128,6 +131,7 @@ private:
 	annotated_mutex lock;
 	unordered_map<string, shared_ptr<CacheEntry<HiveTableInfo>>> tables DUCKDB_GUARDED_BY(lock);
 	unordered_map<string, shared_ptr<CacheEntry<vector<HivePartitionInfo>>>> partitions DUCKDB_GUARDED_BY(lock);
+	unordered_map<string, shared_ptr<HivePartitionsByName>> partitions_by_name DUCKDB_GUARDED_BY(lock);
 	unordered_set<hive_entry_set_id_t> listed_sets DUCKDB_GUARDED_BY(lock);
 	const idx_t id = NextId();
 };

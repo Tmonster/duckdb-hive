@@ -16,6 +16,9 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/unordered_map.hpp"
+
+#include <functional>
 
 #include "hive/core/hive_info.hpp"
 
@@ -164,9 +167,24 @@ public:
 	//! All partitions of a table
 	virtual vector<HivePartitionInfo> GetPartitions(ClientContext &context, const string &database_name,
 	                                                const string &table_name) = 0;
-	//! GetPartitions of several tables. The first failed request stops the others and is kept on its table; only an
-	//! interrupt is thrown. One table after the other unless the metastore can do better.
-	virtual void GetPartitionsOfTables(ClientContext &context, vector<HivePartitionLoad> &tables);
+	//! The names and values of all partitions of a table, without the rest of their definition
+	virtual vector<HivePartitionName> GetPartitionNames(ClientContext &context, const string &database_name,
+	                                                    const string &table_name) = 0;
+	//! The partitions of 'partitions' (as GetPartitionNames listed them) that exist, by name, in one request
+	virtual unordered_map<string, HivePartitionInfo>
+	GetPartitionsByNames(ClientContext &context, const string &database_name, const string &table_name,
+	                     const vector<HivePartitionName> &partitions) = 0;
+	//! GetPartitions of several tables, concurrently when ConcurrentCalls. The first failed request stops those not
+	//! started yet and is kept on its table; only an interrupt is thrown.
+	void GetPartitionsOfTables(ClientContext &context, vector<HivePartitionLoad> &tables);
+	//! Whether calls can run at the same time
+	virtual bool ConcurrentCalls() const {
+		return false;
+	}
+	//! Runs 'calls', at most 'parallelism' at a time on DuckDB's async threads. After a call throws, those not
+	//! started yet are skipped. Returns the error of each call; an interrupt is thrown
+	static vector<ErrorData> RunConcurrently(ClientContext &context, idx_t parallelism,
+	                                         const vector<std::function<void()>> &calls);
 	//! Register partitions with the storage descriptor of 'table' (as fetched) and each partition's location.
 	//! Partitions that already exist are skipped and returned.
 	virtual vector<HivePartitionInput> BatchCreatePartitions(ClientContext &context, const HiveTableInfo &table,

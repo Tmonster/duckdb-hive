@@ -1,10 +1,12 @@
 #include "hms/thrift_metastore.hpp"
 
+#include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include "hive/catalog/hive_catalog.hpp"
+#include "hive/core/hive_location.hpp"
 #include "hive/metastore/hive_metastore_json.hpp"
 #include "hive/metastore/metastore_write.hpp"
 
@@ -781,6 +783,71 @@ vector<HivePartitionInfo> ThriftMetastore::GetPartitions(ClientContext &context,
 	vector<HivePartitionInfo> result;
 	for (auto &element : reply.success.elements) {
 		result.push_back(PartitionFromThrift(element));
+	}
+	return result;
+}
+
+vector<HivePartitionName> ThriftMetastore::GetPartitionNames(ClientContext &context, const string &database_name,
+                                                             const string &table_name) {
+	auto arguments = TableArguments(database_name, table_name);
+	arguments.SetField(3, ThriftValue::I16(-1));
+	auto reply = Call("get_partition_names", arguments);
+	// throws (1: NoSuchObjectException o1, 2: MetaException o2)
+	if (reply.Failed()) {
+		Throw(StringUtil::Format("get_partition_names '%s.%s'", database_name, table_name), reply);
+	}
+	vector<HivePartitionName> result;
+	for (auto &element : reply.success.elements) {
+		HivePartitionName partition;
+		partition.name = element.str;
+		// <key>=<value>/..., escaped by Hive's FileUtils.escapePathName
+		for (auto &component : StringUtil::Split(partition.name, '/')) {
+			string key;
+			string value;
+			if (!ParseHivePartitionComponent(component, key, value)) {
+				throw IOException("Hive metastore listed partition '%s' of '%s.%s', which is not <key>=<value>/...",
+				                  partition.name, database_name, table_name);
+			}
+			if (value == HivePartitioning::DEFAULT_PARTITION_NAME) {
+				partition.values_exact = false;
+			}
+			partition.values.push_back(std::move(value));
+		}
+		result.push_back(std::move(partition));
+	}
+	return result;
+}
+
+unordered_map<string, HivePartitionInfo>
+ThriftMetastore::GetPartitionsByNames(ClientContext &context, const string &database_name, const string &table_name,
+                                      const vector<HivePartitionName> &partitions) {
+	vector<string> names;
+	map<vector<string>, string> names_by_values;
+	for (auto &partition : partitions) {
+		names.push_back(partition.name);
+		names_by_values.emplace(partition.values, partition.name);
+	}
+	auto arguments = TableArguments(database_name, table_name);
+	arguments.SetField(3, ThriftValue::StringList(names));
+	auto reply = Call("get_partitions_by_names", arguments);
+	// throws (1: MetaException o1, 2: NoSuchObjectException o2)
+	if (reply.Failed()) {
+		Throw(StringUtil::Format("get_partitions_by_names '%s.%s'", database_name, table_name), reply);
+	}
+	unordered_map<string, HivePartitionInfo> result;
+	for (auto &element : reply.success.elements) {
+		auto partition = PartitionFromThrift(element);
+		// Hive names an empty value as the default partition
+		auto values = partition.values;
+		for (auto &value : values) {
+			if (value.empty()) {
+				value = HivePartitioning::DEFAULT_PARTITION_NAME;
+			}
+		}
+		auto name = names_by_values.find(values);
+		if (name != names_by_values.end()) {
+			result.emplace(name->second, std::move(partition));
+		}
 	}
 	return result;
 }
