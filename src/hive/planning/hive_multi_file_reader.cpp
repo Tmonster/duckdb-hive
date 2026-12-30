@@ -1651,7 +1651,7 @@ unique_ptr<MultiFileList> HiveMultiFileList::DynamicFilterPushdown(MultiFileDyna
 	}
 	// join filters are optional filters, which pass every row as expressions: evaluate the filter they wrap instead
 	HivePartitionPruner pruner(HivePartitionFilterMode::TABLE_FILTER);
-	for (auto &entry : info.filters) {
+	for (auto &entry : info.filters.ColumnFilters()) {
 		auto primary_index = info.column_indexes[entry.GetIndex()].GetPrimaryIndex();
 		if (IsVirtualColumn(primary_index)) {
 			continue;

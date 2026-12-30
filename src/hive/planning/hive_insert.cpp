@@ -1,6 +1,7 @@
 #include "hive/planning/hive_insert.hpp"
 #include "hive/planning/hive_field_conversion.hpp"
 
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
