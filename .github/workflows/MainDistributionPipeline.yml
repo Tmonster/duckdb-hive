@@ -22,35 +22,16 @@ jobs:
     runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-slim' || 'ubuntu-slim' }}
     outputs:
       runners: ${{ steps.runners.outputs.runners }}
-      duckdb_version: ${{ steps.duckdb.outputs.version }}
-      duckdb_commit: ${{ steps.duckdb.outputs.commit }}
     steps:
       - name: Detect runners
         id: runners
         uses: duckdb/duckdb-ci/detect-runners@main
-
-      - uses: actions/checkout@v4
-
-      # The version a local build of the duckdb submodule reports. Without it build.yml falls back to the bare commit
-      # hash, which duckdb labels differently in the engine and in extension files: the test extension does not load.
-      - name: Resolve the DuckDB version
-        id: duckdb
-        run: |
-          set -euo pipefail
-          commit="$(git rev-parse HEAD:duckdb)"
-          git clone -q --bare --filter=tree:0 https://github.com/duckdb/duckdb "${RUNNER_TEMP}/duckdb.git"
-          count="$(git -C "${RUNNER_TEMP}/duckdb.git" rev-list --count "${commit}")"
-          release="$(curl -sSf "https://raw.githubusercontent.com/duckdb/duckdb/${commit}/scripts/ci/release_version.txt")"
-          echo "version=v${release}.0-dev${count}" >> "$GITHUB_OUTPUT"
-          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build extension
     needs: prepare
     uses: duckdb/extension-ci-tools/.github/workflows/build.yml@main
     with:
-      duckdb_version: ${{ needs.prepare.outputs.duckdb_version }}
-      duckdb_commit: ${{ needs.prepare.outputs.duckdb_commit }}
       groups: |
         main:
           config: extension_config.cmake
