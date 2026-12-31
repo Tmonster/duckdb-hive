@@ -70,8 +70,7 @@ HiveSchemaEntry::EvaluateOptions(ClientContext &context,
 	auto binder = Binder::CreateBinder(context);
 	TableFunctionBinder option_binder(*binder, context, statement + " options");
 	for (auto &option : options) {
-		auto expr_copy = option.second->Copy();
-		auto bound_expr = option_binder.Bind(expr_copy);
+		auto bound_expr = option_binder.Bind(*option.second);
 		if (bound_expr->HasParameter()) {
 			throw ParameterNotResolvedException();
 		}
